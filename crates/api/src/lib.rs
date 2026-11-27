@@ -91,7 +91,6 @@ pub async fn run(config: &str) -> cloudbreak_core::Result<()> {
     let (anchor_tx, anchor_rx) = tokio::sync::watch::channel(None);
     let (mut slot_syncronizer_handle, slot_syncronizer_data) =
         match slot_syncronizer::start_slot_syncronizer(
-            database.clone(),
             &config,
             anchor_tx,
             mint_cache.clone(),
