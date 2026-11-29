@@ -178,6 +178,16 @@ impl SlotFinalizer {
         }
     }
 
+    /// Forgets a block whose accounts could not be written, so that it is not finalized until it
+    /// is repaired.
+    pub fn discard_block(&self, slot: u64) {
+        self.inner
+            .lock()
+            .expect("Failed to lock finalizer")
+            .blocks
+            .remove(&slot);
+    }
+
     /// Enqueues a live(gRPC) finalized slot. Blocks while the queue is full (back-pressure).
     pub async fn note_finalized(&self, slot: u64) {
         loop {

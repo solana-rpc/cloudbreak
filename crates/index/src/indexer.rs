@@ -370,12 +370,14 @@ pub async fn process_update(
                 return;
             };
 
-            modules::save_block::save_block(block, db, config.clone(), indexer_state.clone()).await;
+            let saved =
+                modules::save_block::save_block(block, db, config.clone(), indexer_state.clone())
+                    .await;
 
             if late_gap_slot {
                 indexer_state
                     .self_healing_state
-                    .resume_after_late_block(slot)
+                    .resume_after_late_block(slot, saved)
                     .await;
             }
         }
