@@ -20,12 +20,15 @@ use crate::{db_queries, metrics, modules};
 
 /// Splits the block into chunks and saves them into the "accounts" table
 /// Also updates the HashMap with the accounts pubkeys that were updated in the slot
+///
+/// Returns whether all the accounts were written. If not, the slot is not published, and a live
+/// one is queued for repair from a snapshot.
 pub async fn save_block(
     block: SubscribeUpdateBlock,
     db: &DatabaseConnection,
     config: IndexConfig,
     indexer_state: IndexerState,
-) {
+) -> bool {
     let IndexerState {
         snapshot_processing_state,
         self_healing_state,
@@ -46,6 +49,7 @@ pub async fn save_block(
 
     let slot = block.slot;
     let is_repaired = block.blockhash.is_empty();
+    let mut account_writes_ok = true;
 
     modules::snapshot::process_snapshot_if_needed(
         config.clone(),
@@ -263,7 +267,8 @@ pub async fn save_block(
             });
         }
 
-        let mut block_writes_ok = tasks.join_all().await.into_iter().all(|inserted| inserted);
+        account_writes_ok = tasks.join_all().await.into_iter().all(|inserted| inserted);
+        let mut block_writes_ok = account_writes_ok;
 
         if let Some(handle) = closed_accounts_insert_handle {
             match handle.await {
@@ -293,6 +298,18 @@ pub async fn save_block(
         .persist_block(&stake_block, db, &config)
         .await;
 
+    if !account_writes_ok {
+        // Finalizing the slot would also delete the older versions of the accounts not written.
+        slot_finalizer.discard_block(slot);
+        if !is_repaired {
+            self_healing_state
+                .queue_failed_slot(slot, block.parent_slot)
+                .await;
+        }
+        supply_tracker.finish_block(slot, supply_outcome, block_writes_ok);
+        return false;
+    }
+
     // Wait until the chunk processing is finished to insert the slot (this ensures that gPA calls can only read from completed slots)
     db_queries::insert_slot(
         slot,
@@ -318,4 +335,6 @@ pub async fn save_block(
 
     let elapsed = start_time.elapsed().as_secs_f64();
     metrics::record_block_processing(elapsed, "block");
+
+    true
 }
