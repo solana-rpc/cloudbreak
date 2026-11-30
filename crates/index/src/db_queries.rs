@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use cloudbreak_core::{IndexConfig, modules::account_owner_map::AccountOwnerMap};
 use cloudbreak_entity::{accounts, slots};
+use sea_orm::sea_query::OnConflict;
 use sea_orm::{
     ColumnTrait, ConnectionTrait, DatabaseBackend, DatabaseConnection, EntityTrait, QueryFilter,
     Statement, Value,
@@ -246,7 +247,6 @@ pub async fn insert_recent_blockhash(
     }
 }
 
-
 /// The latest persisted slot for each commitment level, plus the finalized→confirmed lag.
 ///
 /// The `slots` table holds exactly one row per commitment (its primary key), updated to the
@@ -292,6 +292,11 @@ pub async fn get_chain_tips(db: &DatabaseConnection) -> ChainTips {
     }
 }
 
+const INSERT_ACCOUNTS_ATTEMPTS: u32 = 3;
+const INSERT_ACCOUNTS_RETRY_DELAY: Duration = Duration::from_millis(500);
+
+/// Inserts a chunk of a block's accounts, retrying on error. Rows that already exist are kept: a
+/// timed out attempt may have been committed, and a repaired slot may have been saved partially.
 pub async fn insert_accounts_chunk(
     db: &DatabaseConnection,
     chunk: Vec<accounts::ActiveModel>,
@@ -303,27 +308,33 @@ pub async fn insert_accounts_chunk(
     let start_time = Instant::now();
     let chunk_len = chunk.len();
 
-    let result = timeout(
-        query_timeout,
-        accounts::Entity::insert_many(chunk).exec_without_returning(db),
-    )
-    .await
-    .unwrap_or_else(|elapsed| {
-        tracing::error!("upsert_accounts_batched timeout ERROR: {}", elapsed);
-        metrics::increment_db_errors();
-        Err(sea_orm::DbErr::RecordNotInserted)
-    });
+    let mut attempt = 1;
+    let inserted = loop {
+        let insert = accounts::Entity::insert_many(chunk.clone())
+            .on_conflict(OnConflict::new().do_nothing().to_owned())
+            .exec_without_returning(db);
+        let error = match timeout(query_timeout, insert).await {
+            Ok(Ok(res)) => {
+                tracing::debug!("upsert_accounts_batched: {}", res);
+                break true;
+            }
+            Ok(Err(e)) => e.to_string(),
+            Err(elapsed) => elapsed.to_string(),
+        };
 
-    let inserted = match result {
-        Ok(res) => {
-            tracing::debug!("upsert_accounts_batched: {}", res);
-            true
-        }
-        Err(e) => {
-            tracing::error!("upsert_accounts_batched ERROR: {}", e);
+        if attempt == INSERT_ACCOUNTS_ATTEMPTS {
+            tracing::error!("upsert_accounts_batched ERROR: {}", error);
             metrics::increment_db_errors();
-            false
+            break false;
         }
+        tracing::warn!(
+            "upsert_accounts_batched attempt {}/{} failed, retrying: {}",
+            attempt,
+            INSERT_ACCOUNTS_ATTEMPTS,
+            error
+        );
+        attempt += 1;
+        tokio::time::sleep(INSERT_ACCOUNTS_RETRY_DELAY).await;
     };
 
     let elapsed = start_time.elapsed().as_secs_f64();

@@ -212,6 +212,29 @@ impl SelfHealingState {
         self.finalizer.resume().await;
     }
 
+    /// Queues a received slot whose accounts could not be written, the same way as a missed one:
+    /// finalization is paused and the service is unhealthy until it is repaired from a snapshot.
+    pub async fn queue_failed_slot(&self, slot: u64, parent_slot: u64) {
+        tracing::error!(
+            target: "self_healing",
+            "Failed to write the accounts of slot {} - queuing it for repair",
+            slot
+        );
+
+        {
+            let mut gaps_list = self.gaps_list.lock().expect("Failed to lock gaps_list");
+            if !gaps_list.contains(&slot) {
+                gaps_list.push(slot);
+            }
+        }
+        self.gap_boundaries
+            .lock()
+            .expect("Failed to lock gap_boundaries")
+            .insert(parent_slot);
+
+        self.finalizer.pause().await;
+    }
+
     /// Starts a separate task that periodically repairs confirmed slot gaps out of incremental snapshots.
     ///
     /// Processes only one snapshot at a time, downloading an incremental snapshot that covers the
@@ -422,13 +445,16 @@ impl SelfHealingState {
                     }
 
                     // Write the repaired block's accounts and record it in the finalizer map.
-                    crate::modules::save_block::save_block(
+                    let saved = crate::modules::save_block::save_block(
                         update_block,
                         &db,
                         config.clone(),
                         indexer_state.clone(),
                     )
                     .await;
+                    if !saved {
+                        return Err(anyhow::anyhow!("failed to write repaired slot {}", slot));
+                    }
 
                     // Snapshot data is already finalized, so enqueue the repaired slot directly
                     // (bypassing the back-pressure bound). It will be finalized in order on resume.
@@ -614,4 +640,55 @@ fn download_and_process_snapshot_for_gap_filling(
     });
 
     Ok((handle, rx))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::indexer::AccountsReceivedPerBlock;
+    use crate::modules::cleanup::{CleanupHandle, persist::tests::allow_db_errors};
+    use crate::modules::finalize_slot::UpdatedAccountsDuringStartup;
+    use crate::modules::health::ServiceHealth;
+    use cloudbreak_core::TryLoadConfig;
+
+    #[tokio::test]
+    async fn a_failed_slot_is_queued_for_repair_and_not_finalized() {
+        allow_db_errors();
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../example.cloudbreak.index.toml"
+        );
+        let config = IndexConfig::try_load(path).unwrap();
+        let health = ServiceHealth::new(DatabaseConnection::Disconnected);
+        let startup = UpdatedAccountsDuringStartup::new(
+            Arc::new(Mutex::new(SnapshotProcessingState::FinishedAndCleanedUp)),
+            health.clone(),
+        );
+        health
+            .remove_reason(crate::modules::health::HealthReason::Startup)
+            .await;
+        let finalizer = SlotFinalizer::spawn(
+            DatabaseConnection::Disconnected,
+            config.clone(),
+            startup,
+            health.clone(),
+            tokio::sync::watch::channel(0).0,
+            CleanupHandle::new(1),
+        );
+        let self_healing =
+            SelfHealingState::new(&config, finalizer.clone(), SupplyTracker::default());
+        let block = AccountsReceivedPerBlock::default();
+        finalizer.record_block(101, block, "101".into(), 100, "100".into());
+
+        finalizer.discard_block(101);
+        self_healing.queue_failed_slot(101, 100).await;
+        self_healing.queue_failed_slot(101, 100).await;
+
+        assert_eq!(*self_healing.gaps_list.lock().unwrap(), vec![101]);
+        assert!(self_healing.gap_boundaries.lock().unwrap().contains(&100));
+        assert!(!health.is_healthy());
+        let inner = finalizer.inner.lock().unwrap();
+        assert!(inner.blocks.is_empty());
+        assert!(!inner.pause_reasons.is_empty());
+    }
 }

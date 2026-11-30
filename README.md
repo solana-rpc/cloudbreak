@@ -763,7 +763,7 @@ The indexer includes a self-healing mechanism that automatically detects and rep
 
 ### How It Works
 
-1. **Gap detection (no RPC):** As each block arrives from the gRPC stream, the indexer checks that it builds directly on the last block it received, using the block's own `parent_slot` / `parent_blockhash` against the in-memory blocks map. If it does, any slots in between were simply empty/skipped by the validator and are ignored. If it does not, at least one real block was missed: the whole intervening range is queued for repair in `gaps_list`. This replaces the previous `getBlocksWithLimit` RPC confirmation — gaps are confirmed purely from the chain.
+1. **Gap detection (no RPC):** As each block arrives from the gRPC stream, the indexer checks that it builds directly on the last block it received, using the block's own `parent_slot` / `parent_blockhash` against the in-memory blocks map. If it does, any slots in between were simply empty/skipped by the validator and are ignored. If it does not, at least one real block was missed: the whole intervening range is queued for repair in `gaps_list`. This replaces the previous `getBlocksWithLimit` RPC confirmation — gaps are confirmed purely from the chain. A block that was received but whose accounts could not be written after the retries is queued the same way.
 
 2. **Pause + mark unhealthy:** The instant a gap is confirmed, finalization is **paused** and the service is flagged **unhealthy** via the `service_health` table. Live finalized notifications keep buffering (bounded by `finalize-slot-buffer-size`, then back-pressuring the stream) but are not applied until the gap is repaired, preserving in-order finalization.
 

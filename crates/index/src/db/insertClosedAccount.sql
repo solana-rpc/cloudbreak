@@ -36,4 +36,6 @@ SELECT
     0,
     '\x'::bytea,  -- data: empty bytes
     0
-FROM latest_owner;
+FROM latest_owner
+-- A repaired slot may already have its masks.
+ON CONFLICT DO NOTHING;
