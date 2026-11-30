@@ -330,7 +330,8 @@ pub async fn process_update(
         Some(UpdateOneof::Block(block)) => {
             // Confirm slot continuity from the block chain (parent_slot/parent_blockhash). On a
             // confirmed gap this pauses finalization and queues the range for repair.
-            let Some(closed_gap) = indexer_state
+            let slot = block.slot;
+            let Some(late_gap_slot) = indexer_state
                 .self_healing_state
                 .check_slot_gap(
                     block.slot,
@@ -345,10 +346,10 @@ pub async fn process_update(
 
             modules::save_block::save_block(block, db, config.clone(), indexer_state.clone()).await;
 
-            if closed_gap {
+            if late_gap_slot {
                 indexer_state
                     .self_healing_state
-                    .resume_after_late_block()
+                    .resume_after_late_block(slot)
                     .await;
             }
         }
