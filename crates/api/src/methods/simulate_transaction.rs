@@ -1162,8 +1162,7 @@ fn execute(
         all_or_nothing: false,
         strict_nonce_size_check: true,
         drop_noop_transactions: true,
-        // Leader-side filtering. Off for simulation, which replays the transaction.
-        drop_bail_out_transactions: false,
+        drop_bail_out_transactions: true,
     };
 
     Ok(processor.load_and_execute_sanitized_transactions(
