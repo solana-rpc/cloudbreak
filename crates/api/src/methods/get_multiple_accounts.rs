@@ -13,9 +13,10 @@ use solana_rpc_client_api::response::{Response as RpcResponse, RpcResponseContex
 
 use crate::error::RpcError;
 use crate::http::CloudbreakRpcState;
-use crate::methods::token::{check_account_data_len_for_encoding, parse_additional_mint_data};
-use crate::methods::{is_token_program, processed};
+use crate::methods::processed;
 use crate::metrics;
+use crate::utils::encoding::check_account_data_len_for_encoding;
+use cloudbreak_core::utils::token::{MintState, is_token_program};
 
 #[tracing::instrument(name = "gma_rpc", skip_all, fields(num_pubkeys = pubkeys.len()))]
 pub async fn get_multiple_accounts(
@@ -114,7 +115,8 @@ pub async fn get_multiple_accounts(
                 if account.data.len() >= 32 {
                     let mint_pubkey = Pubkey::try_from(&account.data[..32])
                         .map_err(|_| RpcError::InternalError)?;
-                    parse_additional_mint_data(&mint_pubkey, account.mint_data(), block_time)
+                    MintState::from_mint(&mint_pubkey, account.mint_data())
+                        .map(|mint| mint.additional_data(block_time))
                 } else {
                     None
                 }

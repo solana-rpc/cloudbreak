@@ -7,12 +7,14 @@ use crate::error::RpcError;
 use crate::http::server::HttpHandlerResponse;
 use crate::http::server::ResponseBody;
 use crate::modules::bandwidth;
+use crate::modules::big_mint_scans::BigMintScans;
 use crate::modules::cache::GpaProcessor;
 use crate::modules::supply_cache::SharedSupplySnapshot;
 use crate::modules::vote_accounts_cache::SharedStakesSnapshot;
 use crate::query_tracker_client::QueryTrackerClient;
 use crate::slot_syncronizer::SlotSyncronizerData;
 use agave_feature_set::FeatureSet;
+use cloudbreak_core::modules::mint_cache::MintCache;
 use cloudbreak_core::modules::processed::ProcessedAccounts;
 use cloudbreak_core::{
     AccountSelectorConfig, MethodSection, ProcessedCommitmentBehavior, UnhealthyResponseBehavior,
@@ -125,6 +127,10 @@ pub struct CloudbreakRpcState {
     /// The `[processed-accounts]` handle. The disabled handle routes every
     /// request through `resolve_commitment`.
     pub processed: ProcessedAccounts,
+    /// The `[mint-cache]` handle. The disabled handle sends every mint lookup to Postgres.
+    pub mint_cache: MintCache,
+    /// The `[big-mint-scans]` handle. The disabled handle lets every scan run at once.
+    pub big_mint_scans: BigMintScans,
 }
 
 impl CloudbreakRpcState {
@@ -151,6 +157,8 @@ impl CloudbreakRpcState {
         largest_accounts: MethodSection,
         token_largest_accounts: MethodSection,
         processed: ProcessedAccounts,
+        mint_cache: MintCache,
+        big_mint_scans: BigMintScans,
     ) -> Self {
         Self {
             database,
@@ -175,6 +183,8 @@ impl CloudbreakRpcState {
             largest_accounts,
             token_largest_accounts,
             processed,
+            mint_cache,
+            big_mint_scans,
         }
     }
 

@@ -7,13 +7,16 @@ use futures::future;
 use sea_orm::{ConnectOptions, Database};
 use std::sync::Arc;
 use std::time::Duration;
+use cloudbreak_core::modules::mint_cache::MintCache;
 use cloudbreak_core::modules::processed::ProcessedAccounts;
 use cloudbreak_core::{ApiConfig, EnvironmentInfo, TryLoadConfig};
 
 use crate::{
     http::{CloudbreakRpcState, HeaderKeys},
     metrics::setup_metrics,
-    modules::{cache::GpaProcessor, supply_cache, vote_accounts_cache},
+    modules::{
+        big_mint_scans::BigMintScans, cache::GpaProcessor, supply_cache, vote_accounts_cache,
+    },
     query_tracker_client::QueryTrackerClient,
 };
 use std::sync::RwLock;
@@ -26,13 +29,20 @@ pub mod methods;
 pub mod metrics;
 mod modules;
 pub mod query_tracker_client;
+mod grpc_feed;
 mod slot_syncronizer;
+mod utils;
 
 pub async fn run(config: &str) -> cloudbreak_core::Result<()> {
     let config = ApiConfig::try_load(config)?;
-    config.validate_processed_accounts()?;
+    if let Some(processed) = &config.processed_accounts {
+        processed.check_required_modules(&config)?;
+    }
+    if let Some(mint_cache) = &config.mint_cache {
+        mint_cache.check_required_api_modules(&config)?;
+    }
 
-    if config.processed_accounts_enabled() {
+    if config.processed_accounts_enabled() || config.mint_cache_enabled() {
         rustls::crypto::aws_lc_rs::default_provider()
             .install_default()
             .expect("Failed to install rustls crypto provider");
@@ -48,7 +58,8 @@ pub async fn run(config: &str) -> cloudbreak_core::Result<()> {
 
     let database = Database::connect(database_connect_options)
         .await
-        .expect("Failed to create index listener database connection");
+        // sqlx puts the whole connection string, password included, in its error.
+        .map_err(|_| anyhow::anyhow!("failed to create index listener database connection"))?;
 
     let query_tracker_client: Option<QueryTrackerClient> = match &config.query_tracker_client {
         Some(qt_config) => {
@@ -78,9 +89,15 @@ pub async fn run(config: &str) -> cloudbreak_core::Result<()> {
         client_ip: config.metrics.client_ip_key.clone(),
     };
 
+    let mint_cache = MintCache::from_api_config(config.mint_cache.as_ref());
     let (anchor_tx, anchor_rx) = tokio::sync::watch::channel(None);
     let (mut slot_syncronizer_handle, slot_syncronizer_data) =
-        match slot_syncronizer::start_slot_syncronizer(database.clone(), &config, anchor_tx) {
+        match slot_syncronizer::start_slot_syncronizer(
+            database.clone(),
+            &config,
+            anchor_tx,
+            mint_cache.clone(),
+        ) {
             Some((handle, data)) => (future::Either::Left(handle), Some(data)),
             None => (future::Either::Right(future::pending()), None),
         };
@@ -114,7 +131,9 @@ pub async fn run(config: &str) -> cloudbreak_core::Result<()> {
         token_largest_accounts.enabled
     );
 
-    let vote_accounts_supported = indexer_filter.supports_vote_accounts();
+    // Needs the section on and the Vote and Stake accounts in the index.
+    let vote_accounts_supported =
+        config.vote_accounts_enabled() && indexer_filter.supports_vote_accounts();
     let stakes_cache: vote_accounts_cache::SharedStakesSnapshot = Arc::new(RwLock::new(Arc::new(
         vote_accounts_cache::StakesSnapshot::empty(),
     )));
@@ -140,11 +159,13 @@ pub async fn run(config: &str) -> cloudbreak_core::Result<()> {
         }
         vote_accounts_cache::spawn_poll_task(database.clone(), stakes_cache.clone());
         info!("getVoteAccounts: supported=true (Vote+Stake programs are indexed)");
-    } else {
-        info!(
-            "getVoteAccounts: supported=false (Vote and/or Stake programs are not in the \
-             indexer's filter set)"
+    } else if config.vote_accounts_enabled() {
+        tracing::warn!(
+            "getVoteAccounts: supported=false ([vote-accounts] is on, but the Vote and/or \
+             Stake programs are not in the indexer's filter set)"
         );
+    } else {
+        info!("getVoteAccounts: supported=false ([vote-accounts] is off)");
     }
 
     let supply_enabled = config.supply_enabled();
@@ -175,9 +196,17 @@ pub async fn run(config: &str) -> cloudbreak_core::Result<()> {
     }
 
     let processed =
-        ProcessedAccounts::from_config(config.processed_accounts.as_ref(), indexer_filter.clone())?;
-    processed.spawn(anchor_rx);
+        ProcessedAccounts::from_config(config.processed_accounts.as_ref(), indexer_filter.clone());
+    let mut grpc_feed_handle =
+        match grpc_feed::spawn(config.grpc.as_ref(), &processed, &mint_cache, anchor_rx) {
+            Some(handle) => future::Either::Left(handle),
+            None => future::Either::Right(future::pending()),
+        };
     info!("processed accounts: enabled: {}", processed.is_enabled());
+    mint_cache.api().spawn_loader(database.clone());
+    info!("mint cache: enabled: {}", mint_cache.is_enabled());
+    let big_mint_scans = BigMintScans::from_config(config.big_mint_scans.as_ref());
+    info!("big mint scans: enabled: {}", big_mint_scans.is_enabled());
 
     let state = CloudbreakRpcState::new(
         database,
@@ -201,6 +230,8 @@ pub async fn run(config: &str) -> cloudbreak_core::Result<()> {
         largest_accounts,
         token_largest_accounts,
         processed,
+        mint_cache,
+        big_mint_scans,
     );
 
     info!("Server is starting...");
@@ -222,6 +253,10 @@ pub async fn run(config: &str) -> cloudbreak_core::Result<()> {
         result = &mut slot_syncronizer_handle => {
             tracing::error!("Slot synchronizer stopped unexpectedly: {:?}", result);
             panic!("Slot syncronizer stopped unexpectedly: {result:?}");
+        }
+        result = &mut grpc_feed_handle => {
+            tracing::error!("gRPC feed stopped unexpectedly: {:?}", result);
+            panic!("gRPC feed stopped unexpectedly: {result:?}");
         }
     }
 

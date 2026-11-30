@@ -8,8 +8,9 @@ use cloudbreak_core::GpaCacheConfig;
 use cloudbreak_core::modules::rpc_filter_type::{
     RpcFilterType, RpcProgramAccountsConfig, has_value_cmp,
 };
-use sea_orm::sqlx::Row;
-use sea_orm::sqlx::postgres::PgRow;
+use sea_orm::sqlx::postgres::{PgArguments, PgRow};
+use sea_orm::sqlx::query::Query;
+use sea_orm::sqlx::{self, Postgres, Row};
 use solana_account_decoder::UiAccountEncoding;
 use solana_account_decoder::UiDataSliceConfig;
 use solana_account_decoder::parse_account_data::AccountAdditionalDataV3;
@@ -23,10 +24,12 @@ use std::sync::Mutex;
 use std::sync::RwLock;
 use tracing_opentelemetry::OpenTelemetrySpanExt;
 
+use crate::db_query::{self, bytea_literal};
 use crate::error::RpcError;
-use crate::methods::program;
-use crate::methods::program::GpaDbQueryInput;
+use crate::methods::get_program_accounts;
+use crate::methods::get_program_accounts::GpaDbQueryInput;
 use crate::metrics;
+use crate::modules::mint_resolver::MintResolver;
 
 /// A query that has been accepted for caching, carrying everything needed to
 /// install it. Built on the request path, executed on the blocking pool by
@@ -224,6 +227,63 @@ pub struct GpaCache {
     pub pinned_size: u64,
 }
 
+/// One gPA statement and its values: the filter values, the latest slot, then the cache slot
+/// when it has one.
+pub struct GpaSql {
+    sql: String,
+    /// False for a traced request: its SQL text is unique, so it runs as an unnamed statement
+    /// and stays out of the statement cache. Also false when the filters ask for a custom plan.
+    persistent: bool,
+    filter_params: Vec<Vec<u8>>,
+    latest_slot: u64,
+    cache_slot: Option<u64>,
+}
+
+impl GpaSql {
+    /// Fills `template` for `input` and adds the pg_tracing comment only when the request is traced.
+    /// The program stays literal SQL, so each program prunes to its partition at plan time; the
+    /// slots become the parameters after the filter values.
+    pub fn new(template: &str, input: &GpaDbQueryInput, cache_slot: Option<u64>) -> Self {
+        let filters = &input.sql_filters;
+        let latest_slot = filters.params.len() + 1;
+        let mut sql = template
+            .replace("-- {accounts_filters}", &filters.accounts)
+            .replace("-- {snapshot_filters}", &filters.snapshot)
+            .replace("{program}", &bytea_literal(input.program))
+            .replace("{latest_slot}", &format!("${latest_slot}"));
+        if cache_slot.is_some() {
+            sql = sql.replace("{cache_slot}", &format!("${}", latest_slot + 1));
+        }
+
+        tracing::debug!(target: "gpa_sql", "## sql: {}", sql);
+
+        let traceparent = db_query::traceparent_comment();
+        Self {
+            persistent: traceparent.is_none() && !filters.custom_plan,
+            sql: match traceparent {
+                Some(comment) => format!("{comment} {sql}"),
+                None => sql,
+            },
+            filter_params: filters.params.clone(),
+            latest_slot: input.latest_slot,
+            cache_slot,
+        }
+    }
+
+    /// The statement with every value bound, in placeholder order.
+    pub fn query(&self) -> Query<'_, Postgres, PgArguments> {
+        let mut query = sqlx::query(&self.sql).persistent(self.persistent);
+        for value in &self.filter_params {
+            query = query.bind(value.as_slice());
+        }
+        query = query.bind(self.latest_slot as i64);
+        if let Some(cache_slot) = self.cache_slot {
+            query = query.bind(cache_slot as i64);
+        }
+        query
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum GpaProcessor {
     Standard,
@@ -243,6 +303,9 @@ pub enum GpaProcessor {
         cache_hits: u64,
         /// Slot for which the new query was served
         new_slot: u64,
+        /// Reports whether the `jsonParsed` token accounts can change without changing themselves.
+        /// Only queries containing inmmutable mints are cached.
+        mint_resolver: MintResolver,
     },
 }
 
@@ -258,6 +321,7 @@ impl GpaProcessor {
                 new_accounts_for_query: Arc::new(Mutex::new(Vec::new())),
                 cache_hits: 0,
                 new_slot: 0,
+                mint_resolver: MintResolver::default(),
             }
         } else {
             Self::Standard
@@ -275,7 +339,7 @@ impl GpaProcessor {
     ///
     /// Caching is **bypassed** (a `Standard` processor is returned) whenever the
     /// request carries a `ValueCmp` filter, even if the cache is configured.
-    pub fn for_request(&self, filters: &[RpcFilterType]) -> Self {
+    pub fn for_request(&self, filters: &[RpcFilterType], mint_resolver: &MintResolver) -> Self {
         match self {
             Self::Standard => Self::Standard,
             // ValueCmp queries are not cacheable.
@@ -287,13 +351,16 @@ impl GpaProcessor {
                 new_accounts_for_query: Arc::new(Mutex::new(Vec::new())),
                 cache_hits: 0,
                 new_slot: 0,
+                mint_resolver: mint_resolver.clone(),
             },
         }
     }
 
-    pub fn load_sql(&mut self, input: &GpaDbQueryInput) -> String {
+    pub fn load_sql(&mut self, input: &GpaDbQueryInput) -> GpaSql {
         match self {
-            Self::Standard => program::load_sql(input),
+            Self::Standard => {
+                GpaSql::new(include_str!("../../db/getProgramAccounts.sql"), input, None)
+            }
             Self::Cached {
                 cache,
                 cached_query,
@@ -312,12 +379,11 @@ impl GpaProcessor {
                 *normalized_query = Some(normalized_query_result);
                 *new_slot = input.latest_slot;
 
-                let sql = include_str!("./gpa_with_cache.sql");
-                let sql = sql.replace("-- {accounts_filters}", &input.accounts_filters);
-                let sql = sql.replace("-- {snapshot_filters}", &input.snapshot_filters);
-                let sql = sql.replace("$2", input.latest_slot.to_string().as_str());
-
-                sql.replace("$3", cached_slot.to_string().as_str())
+                GpaSql::new(
+                    include_str!("./gpa_with_cache.sql"),
+                    input,
+                    Some(cached_slot),
+                )
             }
         }
     }
@@ -333,7 +399,7 @@ impl GpaProcessor {
     ) -> Result<MaybeJsonAccount, RpcError> {
         match self {
             Self::Standard => {
-                let keyed = program::process_row(
+                let keyed = get_program_accounts::process_row(
                     row,
                     encoding,
                     data_slice,
@@ -363,7 +429,7 @@ impl GpaProcessor {
                 ),
                 // If the query is not cached, also process it normally
                 None => {
-                    let encoded_account = program::process_row(
+                    let encoded_account = get_program_accounts::process_row(
                         row,
                         encoding,
                         data_slice,
@@ -414,7 +480,11 @@ impl GpaProcessor {
     /// map, taking the cache write lock, cleaning up old queries to stay within
     /// `config.max_total_bytes`, and freeing the replaced version — happens on
     /// the blocking pool, off the request path. See [`FinalizeJob::run`].
-    pub fn finalize_query(&mut self) {
+    ///
+    /// A volatile response (see [`MintResolver::volatility`]) is not cached: a cache entry is
+    /// only refreshed when its accounts change. When its size qualifies, it counts in
+    /// `cloudbreak_gpa_cache_skipped_total` under `method`.
+    pub fn finalize_query(&mut self, method: &str) {
         let Self::Cached {
             cache,
             cached_query,
@@ -422,6 +492,7 @@ impl GpaProcessor {
             new_accounts_for_query,
             new_slot,
             cache_hits,
+            mint_resolver,
         } = self
         else {
             return;
@@ -451,6 +522,13 @@ impl GpaProcessor {
 
         if query_bytes < min_bytes_per_query {
             return;
+        }
+
+        if let Some(reason) = mint_resolver.volatility() {
+            metrics::CLOUDBREAK_GPA_CACHE_SKIPPED_TOTAL
+                .with_label_values(&[method, metrics::bytes_bucket(query_bytes), reason.label()])
+                .inc();
+            return; // early return and skip caching for volatile responses
         }
 
         FinalizeJob {
@@ -620,7 +698,7 @@ impl GpaCache {
             match owner_bytes {
                 Some(_) => {
                     // Response not in cache, process it normally
-                    let keyed = program::process_row(
+                    let keyed = get_program_accounts::process_row(
                         row,
                         encoding,
                         data_slice,

@@ -89,6 +89,17 @@ pub async fn get_slot_data(db: &DatabaseConnection) -> Option<SlotSyncronizerDat
     })
 }
 
+/// `bytes` as a SQL bytea literal, `'\\x<hex>'::bytea`, for SQL built by substitution.
+pub fn bytea_literal(bytes: impl AsRef<[u8]>) -> String {
+    format!("'\\x{}'::bytea", hex::encode(bytes))
+}
+
+/// `ARRAY['\\x...'::bytea, ...]`, for `unnest($1)` in SQL built by substitution.
+pub fn bytea_array_literal(pubkeys: &[Pubkey]) -> String {
+    let literals: Vec<String> = pubkeys.iter().map(bytea_literal).collect();
+    format!("ARRAY[{}]", literals.join(", "))
+}
+
 /// # W3C traceparent format:
 /// 00-00000000000000000000000000000123-0000000000000123-01
 /// ^^                                                   ^^
@@ -97,16 +108,24 @@ pub async fn get_slot_data(db: &DatabaseConnection) -> Option<SlotSyncronizerDat
 ///     trace-id (32 hex chars)         parent-id (16 hex chars)
 ///
 pub fn add_trace_traceparent_to_query(sql: &str) -> String {
+    match traceparent_comment() {
+        Some(comment) => format!("{comment} {sql}"),
+        None => sql.to_string(),
+    }
+}
+
+/// The pg_tracing `traceparent` comment for the current span, or `None` when it is not sampled.
+pub fn traceparent_comment() -> Option<String> {
     let cx = tracing::Span::current().context();
     let sc = cx.span().span_context().clone();
 
     if sc.is_valid() && sc.is_sampled() {
-        format!(
-            "/*traceparent='00-{}-{}-01'*/ {sql}",
+        Some(format!(
+            "/*traceparent='00-{}-{}-01'*/",
             sc.trace_id(),
             sc.span_id()
-        )
+        ))
     } else {
-        sql.to_string()
+        None
     }
 }
