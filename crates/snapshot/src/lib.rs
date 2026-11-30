@@ -245,8 +245,6 @@ async fn process_downloaded_snapshot(
 
     for AccountFileData {
         path,
-        // 4.2's AccountsFile derives the storage length from file metadata.
-        size: _,
         slot: account_file_slot,
         write_version,
     } in solana_snapshot
@@ -538,8 +536,6 @@ pub async fn process_downloaded_snapshot_with_gap_filling(
 
     for AccountFileData {
         path,
-        // 4.2's AccountsFile derives the storage length from file metadata.
-        size: _,
         slot: account_file_slot,
         write_version,
     } in solana_snapshot
