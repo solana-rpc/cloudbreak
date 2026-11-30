@@ -120,6 +120,10 @@ pub async fn run(config: &str) -> CloudbreakResult<()> {
     if let Some(mint_cache) = &config.mint_cache {
         mint_cache.check_required_indexer_modules(&config)?;
     }
+    // The epoch-stakes recomputer for getVoteAccounts reads every Vote and Stake account.
+    if let Some(vote_accounts) = &config.vote_accounts {
+        vote_accounts.check_required_indexer_modules(&config)?;
+    }
     let mint_cache = MintCache::from_indexer_config(config.mint_cache.as_ref());
 
     // Service health is tracked as a set of reasons (Startup is set until the startup snapshot is
@@ -326,7 +330,7 @@ pub async fn process_update(
         Some(UpdateOneof::Block(block)) => {
             // Confirm slot continuity from the block chain (parent_slot/parent_blockhash). On a
             // confirmed gap this pauses finalization and queues the range for repair.
-            indexer_state
+            let Some(closed_gap) = indexer_state
                 .self_healing_state
                 .check_slot_gap(
                     block.slot,
@@ -334,9 +338,19 @@ pub async fn process_update(
                     block.parent_slot,
                     &block.parent_blockhash,
                 )
-                .await;
+                .await
+            else {
+                return;
+            };
 
             modules::save_block::save_block(block, db, config.clone(), indexer_state.clone()).await;
+
+            if closed_gap {
+                indexer_state
+                    .self_healing_state
+                    .resume_after_late_block()
+                    .await;
+            }
         }
         Some(UpdateOneof::Slot(slot_update)) => {
             let slot = slot_update.slot;
