@@ -80,10 +80,10 @@ impl SelfHealingState {
     }
 
     fn remove_slot_from_gaps_list(&self, slot: u64) {
-        self.gaps_list
-            .lock()
-            .expect("Failed to lock gaps_list")
-            .retain(|s| *s != slot);
+        let mut gaps = self.gaps_list.lock().expect("Failed to lock gaps_list");
+        let mut claimed = self.claimed.lock().expect("Failed to lock claimed");
+        gaps.retain(|s| *s != slot);
+        claimed.remove(&slot);
     }
 
     /// Checks whether `slot` continues the chain from the last block we received.
@@ -96,6 +96,9 @@ impl SelfHealingState {
     ///
     /// An out of order block (`slot <= last_slot_received`) does not move the last received slot
     /// or blockhash, so the next block is still compared against the newest block we have.
+    ///
+    /// Returns `None` when a repair owns the slot and the live copy must be skipped, and
+    /// `Some(true)` for a late gap slot this live write claimed (see [`Self::resume_after_late_block`]).
     pub async fn check_slot_gap(
         &self,
         slot: u64,
@@ -115,17 +118,13 @@ impl SelfHealingState {
                 last_slot_received
             );
 
-            // Take the slot from the gaps list unless a repair already claimed it
-            {
-                let mut gaps = self.gaps_list.lock().expect("Failed to lock gaps_list");
-                let claimed = self.claimed.lock().expect("Failed to lock claimed");
-                if claimed.contains(&slot) {
-                    return None;
-                }
-                gaps.retain(|s| *s != slot);
+            // Claim a gap slot unless a repair holds it; it leaves the gaps list after the write
+            let gaps = self.gaps_list.lock().expect("Failed to lock gaps_list");
+            let mut claimed = self.claimed.lock().expect("Failed to lock claimed");
+            if !gaps.contains(&slot) {
+                return Some(false);
             }
-
-            return Some(self.no_gaps_left());
+            return claimed.insert(slot).then_some(true);
         }
 
         if last_slot_received != 0 && slot > last_slot_received + 1 {
@@ -201,7 +200,17 @@ impl SelfHealingState {
             && !self.filling.load(Ordering::SeqCst)
     }
 
-    pub async fn resume_after_late_block(&self) {
+    /// Whether `slot` is still waiting for repair, which includes a late gap slot being written.
+    pub fn is_gap_slot(&self, slot: u64) -> bool {
+        self.gaps_list
+            .lock()
+            .expect("Failed to lock gaps_list")
+            .contains(&slot)
+    }
+
+    /// Releases a late gap slot after its write and resumes if it closed the last gap.
+    pub async fn resume_after_late_block(&self, slot: u64) {
+        self.remove_slot_from_gaps_list(slot);
         if !self.no_gaps_left() {
             return;
         }
@@ -209,6 +218,7 @@ impl SelfHealingState {
             .lock()
             .expect("Failed to lock gap_boundaries")
             .clear();
+        self.supply_tracker.finish_gap();
         self.finalizer.resume().await;
     }
 
@@ -262,6 +272,7 @@ impl SelfHealingState {
 
                 if confirmed_gaps_list.is_empty() {
                     // No gaps pending: make sure finalization is resumed (no-op if it was not paused).
+                    self.supply_tracker.finish_gap();
                     self.finalizer.resume().await;
                     continue;
                 }
@@ -388,7 +399,6 @@ impl SelfHealingState {
                 }
 
                 self.filling.store(true, Ordering::SeqCst);
-                self.claimed.lock().expect("Failed to lock claimed").clear();
                 let (handle, mut rx) = match download_and_process_snapshot_for_gap_filling(
                     snapshot_pair,
                     snapshot_config,
@@ -488,6 +498,9 @@ impl SelfHealingState {
                     covered_gaps_list
                 );
 
+                // Clear `filling` first so a late write that ends now can resume on its own
+                self.filling.store(false, Ordering::SeqCst);
+
                 // If every gap has been repaired, resume finalization
                 let gaps_remaining = !self
                     .gaps_list
@@ -498,7 +511,6 @@ impl SelfHealingState {
                     self.supply_tracker.finish_gap();
                     self.finalizer.resume().await;
                 }
-                self.filling.store(false, Ordering::SeqCst);
             }
         })
     }
