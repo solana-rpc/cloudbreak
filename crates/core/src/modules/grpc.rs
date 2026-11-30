@@ -7,6 +7,7 @@
 //! (confirmed) and the API (processed) each consume the updates from their own channel.
 
 use std::{
+    any::Any,
     collections::HashMap,
     ops::Add,
     sync::{
@@ -32,8 +33,9 @@ use yellowstone_grpc_proto::{
     tonic::codec::CompressionEncoding,
 };
 
-use crate::config::{EnvironmentInfo, GrpcConfig};
+use crate::config::{EnvironmentInfo, GrpcBlockSource, GrpcConfig};
 use crate::metrics;
+use crate::modules::grpc_block_machine::{self, UpdateStream};
 
 async fn store_grpc_version(version_json: &str, db: &DatabaseConnection) {
     let grpc_version = serde_json::from_str::<serde_json::Value>(version_json)
@@ -117,42 +119,6 @@ pub fn subscribe_grpc_with_reconnection(
 
             let grpc_timeout = Duration::from_secs(grpc.timeout);
 
-            let mut client = match GeyserGrpcClient::build_from_shared(grpc.endpoint.clone())
-                .expect("Failed to build GeyserGrpcClient")
-                .x_token(Some(grpc.x_token.clone().unwrap_or_default()))
-                .expect("Failed to set x-token")
-                .max_decoding_message_size(usize::MAX)
-                .accept_compressed(CompressionEncoding::Zstd)
-                .connect_timeout(grpc_timeout)
-                .timeout(grpc_timeout)
-                .tls_config(ClientTlsConfig::new().with_native_roots())
-                .expect("Failed to set tls config")
-                .tcp_keepalive(Some(Duration::from_secs(10)))
-                .http2_keep_alive_interval(Duration::from_secs(10))
-                .keep_alive_timeout(Duration::from_secs(10))
-                // .http2_adaptive_window(true)
-                // .initial_stream_window_size(8 * 1024 * 1024) // 8MB
-                // .initial_connection_window_size(8 * 1024 * 1024) // 8MB
-                .connect()
-                .await
-            {
-                Ok(mut c) => {
-                    if let Some(db) = &db {
-                        match c.get_version().await {
-                            Ok(response) => store_grpc_version(&response.version, db).await,
-                            Err(e) => tracing::error!("Failed to get grpc version: {:?}", e),
-                        }
-                    }
-                    c
-                }
-                Err(e) => {
-                    reconnect_failed_since.get_or_insert_with(Instant::now);
-                    tracing::error!("Failed to connect to Yellowstone GRPC: {:?}", e);
-                    metrics::increment_grpc_errors();
-                    continue;
-                }
-            };
-
             // Replay from the last received slot on reconnect, but only while we have been failing
             // for less than `from_slot_retain`; after that, drop it since the server may no longer
             // have that slot buffered.
@@ -167,58 +133,124 @@ pub fn subscribe_grpc_with_reconnection(
                 None
             };
 
-            let blocks_subscribe_request: SubscribeRequest = SubscribeRequest {
-                accounts: HashMap::new(),
-                slots: HashMap::from([(
-                    "accounts_slots".to_string(),
-                    SubscribeRequestFilterSlots {
-                        filter_by_commitment: Some(false),
-                        interslot_updates: Some(false),
-                    },
-                )]),
-                transactions: HashMap::new(),
-                transactions_status: HashMap::new(),
-                blocks: HashMap::from([(
-                    "accounts_blocks".to_string(),
-                    SubscribeRequestFilterBlocks {
-                        account_include: vec![],
-                        include_transactions: Some(false),
-                        include_accounts: Some(true),
-                        include_entries: Some(false),
-                        cuckoo_account_include: None,
-                    },
-                )]),
-                blocks_meta: HashMap::new(),
-                entry: HashMap::new(),
-                commitment: Some(commitment as i32),
-                accounts_data_slice: Vec::new(),
-                ping: None,
-                from_slot,
-            };
-
-            let (_sub_tx, stream) = match client
-                .subscribe_with_request(Some(blocks_subscribe_request))
-                .await
+            let (_sub_guard, stream): (Box<dyn Any + Send>, UpdateStream) = if grpc.block_source
+                == GrpcBlockSource::BlockMachine
             {
-                Ok(subscription) => {
-                    if let Some(slot) = from_slot {
-                        tracing::info!(
-                            "Reconnected to Yellowstone GRPC replaying from slot {}",
-                            slot
-                        );
+                match grpc_block_machine::subscribe(&grpc, grpc_timeout, from_slot).await {
+                    Ok((guard, stream, version)) => {
+                        if let (Some(db), Some(version)) = (&db, version) {
+                            store_grpc_version(&version, db).await;
+                        }
+                        if let Some(slot) = from_slot {
+                            tracing::info!(
+                                "Reconnected to Yellowstone GRPC (block machine) replaying from slot {}",
+                                slot
+                            );
+                        }
+                        (guard, stream)
                     }
-                    subscription
+                    Err(e) => {
+                        reconnect_failed_since.get_or_insert_with(Instant::now);
+                        tracing::error!(
+                            "Failed to subscribe to Yellowstone GRPC with the block machine (from_slot {:?}): {:?}",
+                            from_slot,
+                            e
+                        );
+                        metrics::increment_grpc_errors();
+                        continue;
+                    }
                 }
-                Err(e) => {
-                    reconnect_failed_since.get_or_insert_with(Instant::now);
-                    tracing::error!(
-                        "Failed to subscribe to Yellowstone GRPC (from_slot {:?}): {:?}",
-                        from_slot,
-                        e
-                    );
-                    metrics::increment_grpc_errors();
-                    continue;
-                }
+            } else {
+                let mut client = match GeyserGrpcClient::build_from_shared(grpc.endpoint.clone())
+                    .expect("Failed to build GeyserGrpcClient")
+                    .x_token(Some(grpc.x_token.clone().unwrap_or_default()))
+                    .expect("Failed to set x-token")
+                    .max_decoding_message_size(usize::MAX)
+                    .accept_compressed(CompressionEncoding::Zstd)
+                    .connect_timeout(grpc_timeout)
+                    .timeout(grpc_timeout)
+                    .tls_config(ClientTlsConfig::new().with_native_roots())
+                    .expect("Failed to set tls config")
+                    .tcp_keepalive(Some(Duration::from_secs(10)))
+                    .http2_keep_alive_interval(Duration::from_secs(10))
+                    .keep_alive_timeout(Duration::from_secs(10))
+                    // .http2_adaptive_window(true)
+                    // .initial_stream_window_size(8 * 1024 * 1024) // 8MB
+                    // .initial_connection_window_size(8 * 1024 * 1024) // 8MB
+                    .connect()
+                    .await
+                {
+                    Ok(mut c) => {
+                        if let Some(db) = &db {
+                            match c.get_version().await {
+                                Ok(response) => store_grpc_version(&response.version, db).await,
+                                Err(e) => tracing::error!("Failed to get grpc version: {:?}", e),
+                            }
+                        }
+                        c
+                    }
+                    Err(e) => {
+                        reconnect_failed_since.get_or_insert_with(Instant::now);
+                        tracing::error!("Failed to connect to Yellowstone GRPC: {:?}", e);
+                        metrics::increment_grpc_errors();
+                        continue;
+                    }
+                };
+
+                let blocks_subscribe_request: SubscribeRequest = SubscribeRequest {
+                    accounts: HashMap::new(),
+                    slots: HashMap::from([(
+                        "accounts_slots".to_string(),
+                        SubscribeRequestFilterSlots {
+                            filter_by_commitment: Some(false),
+                            interslot_updates: Some(false),
+                        },
+                    )]),
+                    transactions: HashMap::new(),
+                    transactions_status: HashMap::new(),
+                    blocks: HashMap::from([(
+                        "accounts_blocks".to_string(),
+                        SubscribeRequestFilterBlocks {
+                            account_include: vec![],
+                            include_transactions: Some(false),
+                            include_accounts: Some(true),
+                            include_entries: Some(false),
+                            cuckoo_account_include: None,
+                        },
+                    )]),
+                    blocks_meta: HashMap::new(),
+                    entry: HashMap::new(),
+                    commitment: Some(commitment as i32),
+                    accounts_data_slice: Vec::new(),
+                    ping: None,
+                    from_slot,
+                };
+
+                let (sub_tx, stream) = match client
+                    .subscribe_with_request(Some(blocks_subscribe_request))
+                    .await
+                {
+                    Ok(subscription) => {
+                        if let Some(slot) = from_slot {
+                            tracing::info!(
+                                "Reconnected to Yellowstone GRPC replaying from slot {}",
+                                slot
+                            );
+                        }
+                        subscription
+                    }
+                    Err(e) => {
+                        reconnect_failed_since.get_or_insert_with(Instant::now);
+                        tracing::error!(
+                            "Failed to subscribe to Yellowstone GRPC (from_slot {:?}): {:?}",
+                            from_slot,
+                            e
+                        );
+                        metrics::increment_grpc_errors();
+                        continue;
+                    }
+                };
+                (Box::new(sub_tx), stream.boxed())
             };
 
             let buffer_channel_rx_len_clone = buffer_channel_rx_len.clone();

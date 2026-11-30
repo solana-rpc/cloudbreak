@@ -5,6 +5,7 @@
 
 pub mod account_owner_map;
 pub mod grpc;
+pub mod grpc_block_machine;
 pub mod index_identity;
 pub mod largest_accounts;
 pub mod mint_cache;

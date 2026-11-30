@@ -33,6 +33,7 @@ tokio = { version = "1.44.1", features = ["full"] }
 toml = { version = "0.8.20" }
 yellowstone-grpc-proto = { git = "https://github.com/rpcpool/yellowstone-grpc", tag = "v16.0.0-rc3+solana.4.3.0.beta.2", default-features = false }
 yellowstone-grpc-client = { git = "https://github.com/rpcpool/yellowstone-grpc", tag = "v16.0.0-rc3+solana.4.3.0.beta.2" }
+yellowstone-block-machine = { version = "0.12.0", features = ["dragonsmouth"] }
 anyhow = "1.0.97"
 thiserror = "2.0.12"
 async-trait = "0.1.88"

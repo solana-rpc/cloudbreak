@@ -86,6 +86,21 @@ pub struct GrpcConfig {
         deserialize_with = "deserialize_duration_required"
     )]
     pub reconnect_from_slot_retain: Duration,
+    /// Where confirmed blocks come from: the server's `blocks` filter, or blocks rebuilt
+    /// client-side by yellowstone-block-machine. See `modules::grpc_block_machine`.
+    #[serde(rename = "block-source", default)]
+    pub block_source: GrpcBlockSource,
+    /// Wait for each bank's Alpenglow block footer before emitting it (block-machine only).
+    #[serde(rename = "block-machine-require-footer", default)]
+    pub block_machine_require_footer: bool,
+}
+
+#[derive(Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum GrpcBlockSource {
+    #[default]
+    Blocks,
+    BlockMachine,
 }
 
 impl GrpcConfig {
@@ -924,6 +939,8 @@ impl ApiGrpcConfig {
             reconnect_give_up: self.reconnect_give_up,
             reconnect_backoff: self.reconnect_backoff,
             reconnect_from_slot_retain: self.reconnect_from_slot_retain,
+            block_source: GrpcBlockSource::Blocks,
+            block_machine_require_footer: false,
         }
     }
 }

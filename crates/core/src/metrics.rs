@@ -40,6 +40,26 @@ lazy_static::lazy_static! {
     )
     .expect("Failed to create GRPC total updates received counter");
 
+    /// Blocks the block-machine source emitted below the highest slot it already emitted.
+    pub static ref BLOCK_MACHINE_OUT_OF_ORDER_BLOCKS: IntCounter = IntCounter::new(
+        "cloudbreak_block_machine_out_of_order_blocks", "Blocks emitted by the block-machine source below its highest emitted slot"
+    )
+    .expect("Failed to create block-machine out-of-order counter");
+
+    /// For an out-of-order block, the time since the highest slot was emitted.
+    pub static ref BLOCK_MACHINE_OUT_OF_ORDER_LAG_MS: Histogram = Histogram::with_opts(
+        HistogramOpts::new("cloudbreak_block_machine_out_of_order_lag_ms", "Milliseconds between the highest emitted block and a later lower block")
+            .buckets(vec![5.0, 10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1000.0, 2500.0, 5000.0, 15000.0, 60000.0])
+    )
+    .expect("Failed to create block-machine out-of-order lag histogram");
+
+    /// Fork, dead-slot and discarded-bank events from the block-machine source, by kind.
+    pub static ref BLOCK_MACHINE_EVENTS: IntCounterVec = IntCounterVec::new(
+        Opts::new("cloudbreak_block_machine_events", "Non-block events from the block-machine source"),
+        &["kind"]
+    )
+    .expect("Failed to create block-machine events counter");
+
     pub static ref LARGEST_ACCOUNTS_DB_ERRORS: Counter = Counter::new(
         "cloudbreak_largest_accounts_db_errors", "Number of largest accounts DB write/prune errors"
     )
