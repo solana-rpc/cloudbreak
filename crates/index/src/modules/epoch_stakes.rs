@@ -1,14 +1,13 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use cloudbreak_core::modules::non_circulating::CLOCK_SYSVAR_ID;
 use cloudbreak_core::modules::service_health::is_healthy;
 use cloudbreak_core::{IndexConfig, STAKE_PROGRAM_ID, VOTE_PROGRAM_ID};
 use cloudbreak_snapshot::persist_epoch_stakes;
 use cloudbreak_snapshot::stake_data::{SnapshotStakeData, VoterStakeRow};
 use futures::TryStreamExt;
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement, StreamTrait};
-use solana_program::clock::Clock;
+use solana_program::epoch_schedule::EpochSchedule;
 use solana_pubkey::Pubkey;
 use solana_stake_interface::{stake_history::StakeHistory, state::StakeStateV2};
 use solana_vote_interface::state::VoteStateV4;
@@ -57,6 +56,8 @@ const EPOCH_REWARDS_SYSVAR_ID: Pubkey =
     Pubkey::from_str_const("SysvarEpochRewards1111111111111111111111111");
 const STAKE_HISTORY_SYSVAR_ID: Pubkey =
     Pubkey::from_str_const("SysvarStakeHistory1111111111111111111111111");
+const EPOCH_SCHEDULE_SYSVAR_ID: Pubkey =
+    Pubkey::from_str_const("SysvarEpochSchedu1e111111111111111111111111");
 
 /// Recomputes `epoch_stakes` from the indexed Stake accounts so `getVoteAccounts` reflects
 /// the current epoch's effective stake
@@ -84,17 +85,18 @@ pub fn spawn_epoch_stakes_recomputer(
             if !is_healthy(&db).await {
                 continue;
             }
-            // Nothing finalized yet means there is no settled stake set to read.
-            if finalized_slot(&db).await.is_none() {
+            let Some(finalized_slot) = finalized_slot(&db).await else {
                 continue;
-            }
+            };
             // Both sysvars come from our own index. Without them we leave the rows the
             // snapshot wrote rather than replace them with a miscomputed set.
-            let (Some(epoch), Some(stake_history)) =
-                (read_clock_epoch(&db).await, read_stake_history(&db).await)
+            let (Some(epoch_schedule), Some(stake_history)) =
+                (read_epoch_schedule(&db).await, read_stake_history(&db).await)
             else {
                 continue;
             };
+            // The finalized bank's epoch, as Agave's `Bank::epoch` computes it.
+            let epoch = epoch_schedule.get_epoch(finalized_slot);
 
             if working_epoch != Some(epoch) {
                 working_epoch = Some(epoch);
@@ -237,10 +239,10 @@ async fn read_epoch_rewards(db: &DatabaseConnection) -> Option<EpochRewardsState
     parse_epoch_rewards(&data)
 }
 
-/// The cluster's current epoch, as the Clock sysvar reports it.
-async fn read_clock_epoch(db: &DatabaseConnection) -> Option<u64> {
-    let data = read_sysvar(db, &CLOCK_SYSVAR_ID).await?;
-    bincode::deserialize::<Clock>(&data).ok().map(|c| c.epoch)
+/// The cluster's epoch schedule, which maps a slot to its epoch, warmup epochs included.
+async fn read_epoch_schedule(db: &DatabaseConnection) -> Option<EpochSchedule> {
+    let data = read_sysvar(db, &EPOCH_SCHEDULE_SYSVAR_ID).await?;
+    bincode::deserialize::<EpochSchedule>(&data).ok()
 }
 
 /// Per-epoch cluster stake totals, which `Delegation::stake` needs to apply warmup and cooldown.
