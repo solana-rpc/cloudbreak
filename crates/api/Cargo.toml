@@ -82,6 +82,7 @@ solana-compute-budget-instruction = { workspace = true }
 solana-svm-feature-set = { workspace = true }
 solana-svm-transaction = { workspace = true }
 solana-runtime-transaction = { workspace = true }
+solana-accounts-db = { workspace = true }
 solana-fee = { workspace = true }
 solana-packet = { workspace = true }
 solana-transaction = { workspace = true }
@@ -96,5 +97,6 @@ solana-transaction-error = { workspace = true }
 solana-precompile-error = { workspace = true }
 solana-hash = { workspace = true }
 solana-transaction-status-client-types = { workspace = true }
+solana-transaction-status = { workspace = true }
 solana-nonce-account = { workspace = true }
 bincode = { workspace = true }
