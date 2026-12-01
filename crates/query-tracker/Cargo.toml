@@ -1,6 +1,7 @@
 [package]
 name = "cloudbreak-query-tracker"
 version = "0.1.0"
+publish = false
 edition = "2024"
 license.workspace = true
 repository.workspace = true
@@ -16,26 +17,22 @@ authors = [
 ]
 
 [dependencies]
+chrono = { workspace = true }
 cloudbreak-core = { workspace = true }
-cloudbreak-entity = { workspace = true }
-serde = { workspace = true }
-serde_json = { workspace = true }
-sea-orm = { workspace = true }
-tokio = { workspace = true }
-tracing = { workspace = true }
-humantime = { workspace = true }
-solana-pubkey = { workspace = true }
-solana-rpc-client-api = { workspace = true }
-thiserror = { workspace = true }
-prometheus = { workspace = true }
-anyhow = { workspace = true }
+hex = { workspace = true }
+http-body-util = { workspace = true }
 hyper = { workspace = true }
 hyper-util = { workspace = true }
-http-body-util = { workspace = true }
-hex = { workspace = true }
-chrono = { workspace = true }
-reqwest = { workspace = true, features = ["json"] }
 hyperloglogplus = "0.4.1"
+prometheus = { workspace = true }
+reqwest = { workspace = true, features = ["json"] }
+sea-orm = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+solana-pubkey = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
 
 [lints]
 workspace = true

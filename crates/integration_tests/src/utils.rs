@@ -7,7 +7,7 @@ use crate::{
     benchmark::RequestType,
     config::{PrintConfig, RpcEndpoint},
     db_check::DbProbeResult,
-    response_comparison::{CompareResponsesResult, IterationCapture, ReponseComparison},
+    response_comparison::{CompareResponsesResult, IterationCapture, ResponseComparison},
 };
 use anyhow::{Context, Result};
 use chrono::SecondsFormat;
@@ -224,7 +224,7 @@ pub fn extract_encoding_from_request(request: &JsonValue, request_type: RequestT
 
 /// Borrowed view of one retry attempt suitable for saving into a mismatch file.
 pub struct SavedRetry<'a> {
-    pub response_comparison: &'a ReponseComparison,
+    pub response_comparison: &'a ResponseComparison,
     pub context_matches: bool,
     /// `retry_in_place.retry_after_ms` value when the retry was pre-scheduled;
     /// `None` for on-mismatch retries (fired right after the original mismatch
@@ -362,7 +362,7 @@ pub fn save_responses_diff_to_file_with_retry(
     mismatch_output_dir: &str,
     rpc1: &RpcEndpoint,
     rpc2: &RpcEndpoint,
-    original: &ReponseComparison,
+    original: &ResponseComparison,
     original_context_matches: bool,
     original_iterations: Option<&[IterationCapture]>,
     retry: Option<SavedRetry<'_>>,
@@ -523,7 +523,7 @@ pub fn print_request_result(
 /// Borrowed view of one retry attempt suitable for the per-request comparison
 /// log line.
 pub struct RetryPrintInfo<'a> {
-    pub response_comparison: &'a ReponseComparison,
+    pub response_comparison: &'a ResponseComparison,
     pub compare_result: &'a CompareResponsesResult,
     pub internal_retries: u32,
 }
@@ -538,7 +538,7 @@ pub fn print_compare_responses_result_with_retry(
     rpc1: &RpcEndpoint,
     rpc2: &RpcEndpoint,
     request: &JsonValue,
-    original_comparison: &ReponseComparison,
+    original_comparison: &ResponseComparison,
     retry: Option<RetryPrintInfo<'_>>,
     original_elapsed_ms: u128,
     recovered_by_retry: bool,
@@ -646,7 +646,7 @@ pub fn print_compare_responses_result(
     rpc1: &RpcEndpoint,
     rpc2: &RpcEndpoint,
     request: &JsonValue,
-    response_comparison: &ReponseComparison,
+    response_comparison: &ResponseComparison,
     encoding: &str,
     commitment: &str,
     _print_config: &PrintConfig, // Not used yet
@@ -810,7 +810,7 @@ pub fn maybe_print_sample(
     request: &JsonValue,
     rpc1: &RpcEndpoint,
     rpc2: &RpcEndpoint,
-    response_comparison: &ReponseComparison,
+    response_comparison: &ResponseComparison,
     compare_responses_result: &CompareResponsesResult,
 ) {
     let Some(secs) = print_config.sample_every_secs else {

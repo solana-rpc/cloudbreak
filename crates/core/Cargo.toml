@@ -1,6 +1,7 @@
 [package]
 name = "cloudbreak-core"
 version = "0.1.0"
+publish = false
 edition = "2024"
 license.workspace = true
 repository.workspace = true
@@ -16,35 +17,33 @@ authors = [
 ]
 
 [dependencies]
-humantime = { workspace = true }
-clap = { workspace = true }
 anyhow = { workspace = true }
-thiserror = { workspace = true }
-env_logger = { workspace = true }
-tracing = { workspace = true }
+bincode = { workspace = true }
+blake3 = { workspace = true }
+bytemuck = { workspace = true }
+cloudbreak-entity = { workspace = true }
+futures = { workspace = true }
+hex = { workspace = true }
+humantime = { workspace = true }
+prometheus = { workspace = true }
+rust_decimal = { workspace = true }
 sea-orm = { workspace = true }
 serde = { workspace = true }
-tokio = { workspace = true }
-toml = { workspace = true }
-cloudbreak-entity = { workspace = true }
-yellowstone-grpc-proto = { workspace = true }
-yellowstone-grpc-client = { workspace = true }
-solana-pubkey = { workspace = true }
+serde_json = { workspace = true }
+solana-account-decoder = { workspace = true }
 solana-program = { workspace = true }
-solana-stake-interface = { workspace = true, features = ["serde"] }
+solana-pubkey = { workspace = true }
 solana-rpc-client-api = { workspace = true }
-rust_decimal = { workspace = true }
-tracing-subscriber = { workspace = true }
-blake3 = { workspace = true }
-hex = { workspace = true }
-futures = { workspace = true }
-bincode = { workspace = true }
-prometheus = { workspace = true }
-bytemuck = { workspace = true }
+solana-stake-interface = { workspace = true, features = ["serde"] }
 spl-token-2022-interface = { workspace = true }
 spl-token-interface = { workspace = true }
-solana-account-decoder = { workspace = true }
-serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+toml = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+yellowstone-grpc-client = { workspace = true }
+yellowstone-grpc-proto = { workspace = true }
 
 [lints]
 workspace = true

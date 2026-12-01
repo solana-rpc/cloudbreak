@@ -1,0 +1,11 @@
+# Git hooks, run by prek (or pre-commit). Only cargo fmt, so no extra tools are needed.
+# `just ci` runs every CI check locally.
+repos:
+  - repo: local
+    hooks:
+      - id: cargo-fmt
+        name: cargo fmt
+        entry: cargo fmt --all -- --check
+        language: system
+        types: [rust]
+        pass_filenames: false

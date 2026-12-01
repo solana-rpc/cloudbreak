@@ -454,7 +454,7 @@ impl GpaMetricsData {
 
     pub fn record_metrics(
         &self,
-        json_enconde_time: f64,
+        json_encode_time: f64,
         total_time: Duration,
         json_bytes: u64,
         cache_bytes: u64,
@@ -478,7 +478,7 @@ impl GpaMetricsData {
 
         CLOUDBREAK_API_REQUEST_DURATION_MS
             .with_label_values(&[format!("{label}_json").as_str(), bytes_bucket])
-            .observe(json_enconde_time);
+            .observe(json_encode_time);
 
         CLOUDBREAK_API_REQUEST_DURATION_MS
             .with_label_values(&[label.as_str(), bytes_bucket])

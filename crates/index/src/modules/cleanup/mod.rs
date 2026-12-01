@@ -6,7 +6,7 @@
 //! Deferred finalize-slot cleanup.
 //!
 //! The finalize worker writes the finalized marker, hands the slot's cleanup keys to this queue,
-//! and returns. A background drainer runs the DELETEs, so no slot's marker waits on the previous
+//! and returns. A background drainer runs the DELETE statements, so no slot's marker waits on the previous
 //! slot's deletes.
 //!
 //! | File | Role |
