@@ -1,5 +1,9 @@
 # Cloudbreak
 
+[![CI](https://github.com/solana-rpc/cloudbreak/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/solana-rpc/cloudbreak/actions/workflows/ci.yml)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/solana-rpc/cloudbreak/badge)](https://scorecard.dev/viewer/?uri=github.com/solana-rpc/cloudbreak)
+[![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE)
+
 Cloudbreak is a Postgres-backed Solana RPC implementation focused on serving `getProgramAccounts`-style endpoints. It maintains a filtered segment of Solana account state by program owner, sourced from Yellowstone gRPC streams and optional full/incremental snapshots.
 
 ## Supported RPC Methods
