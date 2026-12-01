@@ -20,6 +20,8 @@ use std::str::FromStr;
 use std::time::Duration;
 use toml::from_str;
 
+use crate::utils::secret::Redacted;
+
 pub const DEFAULT_API_PROM_METRICS_COLLECTOR_PORT: u16 = 8875;
 pub const DEFAULT_OTLP_COLLECTOR_PORT: u16 = 4318;
 pub const DEFAULT_API_SERVER_PORT: u16 = 4000;
@@ -28,7 +30,11 @@ pub trait TryLoadConfig: Sized + DeserializeOwned {
     fn try_load(path: &str) -> Result<Self> {
         let config = fs::read_to_string(path)?;
 
-        Ok(from_str(&config)?)
+        // The toml error's Display quotes the bad line, which can hold a password.
+        from_str(&config).map_err(|err| {
+            let line = err.span().map_or(0, |span| config[..span.start].matches('\n').count() + 1);
+            anyhow::anyhow!("invalid config {path} at line {line}: {}", err.message())
+        })
     }
 }
 
@@ -38,7 +44,7 @@ pub struct GrpcConfig {
     pub endpoint: String,
     /// The token to use for authentication.
     #[serde(rename = "x-token")]
-    pub x_token: Option<String>,
+    pub x_token: Option<Redacted<String>>,
     /// The timeout for the connection.
     pub timeout: u64,
     /// The count of workers handling subscription events simultaneously
@@ -89,14 +95,6 @@ pub struct GrpcConfig {
 }
 
 impl GrpcConfig {
-    pub fn rpc_url(&self) -> String {
-        format!(
-            "{}/{}:8899",
-            self.endpoint,
-            self.x_token.clone().unwrap_or_default()
-        )
-    }
-
     const fn default_sources_channel_size() -> usize {
         1_000
     }
@@ -256,7 +254,7 @@ impl EnvironmentInfo {
 
 #[derive(Deserialize, Default, Debug, Clone)]
 pub struct DatabaseConfig {
-    pub url: String,
+    pub url: Redacted<String>,
     #[serde(rename = "max-connections")]
     pub max_connections: Option<u32>,
     #[serde(rename = "min-connections")]
@@ -288,7 +286,7 @@ pub struct DatabaseConfig {
     #[serde(rename = "sqlx-logging")]
     pub sqlx_logging: Option<bool>,
     #[serde(rename = "sqlcipher-key")]
-    pub sqlcipher_key: Option<Cow<'static, str>>,
+    pub sqlcipher_key: Option<Redacted<Cow<'static, str>>>,
     #[serde(rename = "schema-search-path")]
     pub schema_search_path: Option<String>,
     #[serde(rename = "test-before-acquire")]
@@ -349,7 +347,7 @@ impl DatabaseConfig {
 
 impl From<DatabaseConfig> for ConnectOptions {
     fn from(config: DatabaseConfig) -> Self {
-        let mut options = ConnectOptions::new(config.url);
+        let mut options = ConnectOptions::new(config.url.into_inner());
 
         if let Some(max_conn) = config.max_connections {
             options.max_connections(max_conn);
@@ -373,7 +371,7 @@ impl From<DatabaseConfig> for ConnectOptions {
             options.sqlx_logging(sqlx_logging);
         }
         if let Some(key) = config.sqlcipher_key {
-            options.sqlcipher_key(key);
+            options.sqlcipher_key(key.into_inner());
         }
         if let Some(path) = config.schema_search_path {
             options.set_schema_search_path(path);
@@ -873,7 +871,7 @@ pub struct ApiGrpcConfig {
     pub endpoint: String,
     /// Sent as the `x-token` header.
     #[serde(rename = "x-token", default)]
-    pub x_token: Option<String>,
+    pub x_token: Option<Redacted<String>>,
     /// Connect and request timeout, in seconds.
     #[serde(default = "ApiGrpcConfig::default_timeout")]
     pub timeout: u64,
@@ -2040,7 +2038,7 @@ url = "postgres://localhost/cloudbreak"
         assert!(config.grpc_enabled());
         let grpc = config.grpc.as_ref().unwrap();
         assert_eq!(grpc.endpoint, "http://grpc");
-        assert_eq!(grpc.x_token.as_deref(), Some("t"));
+        assert_eq!(grpc.x_token.as_ref().map(|t| t.expose().as_str()), Some("t"));
         let indexer = grpc.to_grpc_config();
         assert_eq!((indexer.timeout, indexer.max_grpc_errors), (60, 1));
         assert_eq!(indexer.reconnect_give_up, Duration::from_secs(600));

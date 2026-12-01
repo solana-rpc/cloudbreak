@@ -5,7 +5,8 @@
 
 use anyhow::{Context, Result};
 use clap::Parser;
-use sea_orm::{ConnectOptions, ConnectionTrait, Database, DbBackend, Statement};
+use cloudbreak_core::utils::secret::connect_database;
+use sea_orm::{ConnectionTrait, DbBackend, Statement};
 use serde::Deserialize;
 use agave_fs::FileInfo;
 use solana_accounts_db::accounts_file::AccountsFile;
@@ -58,7 +59,7 @@ pub async fn run_diff(args: &DiffArgs) -> Result<()> {
     let db_cfg = config
         .database
         .context("snapshot-diff requires a [database] section in the config")?;
-    let db = Database::connect(ConnectOptions::from(db_cfg)).await?;
+    let db = connect_database(db_cfg).await?;
 
     let only_prefix: Option<u16> = match &args.prefix {
         Some(s) => Some(

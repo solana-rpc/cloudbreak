@@ -4,11 +4,12 @@
  */
 
 use futures::future;
-use sea_orm::{ConnectOptions, Database};
+use sea_orm::ConnectOptions;
 use std::sync::Arc;
 use std::time::Duration;
 use cloudbreak_core::modules::mint_cache::MintCache;
 use cloudbreak_core::modules::processed::ProcessedAccounts;
+use cloudbreak_core::utils::secret::connect_database;
 use cloudbreak_core::{ApiConfig, EnvironmentInfo, TryLoadConfig};
 
 use crate::{
@@ -56,10 +57,9 @@ pub async fn run(config: &str) -> cloudbreak_core::Result<()> {
         pg_opts.options([("statement_timeout", index_timeout.to_string())])
     });
 
-    let database = Database::connect(database_connect_options)
+    let database = connect_database(database_connect_options)
         .await
-        // sqlx puts the whole connection string, password included, in its error.
-        .map_err(|_| anyhow::anyhow!("failed to create index listener database connection"))?;
+        .map_err(|err| anyhow::anyhow!("failed to create index listener database connection: {err}"))?;
 
     let query_tracker_client: Option<QueryTrackerClient> = match &config.query_tracker_client {
         Some(qt_config) => {

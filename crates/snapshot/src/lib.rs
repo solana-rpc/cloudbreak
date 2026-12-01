@@ -3,7 +3,8 @@
  * Copyright 2025-2026 Triton One Limited. All rights reserved.
  */
 
-use sea_orm::{ConnectOptions, Database, DatabaseConnection};
+use cloudbreak_core::utils::secret::connect_database;
+use sea_orm::DatabaseConnection;
 use agave_fs::FileInfo;
 use solana_accounts_db::accounts_file::AccountsFile;
 use std::{
@@ -61,7 +62,7 @@ pub async fn run(
 ) -> Result<()> {
     let start_time = Instant::now();
 
-    let database = Database::connect(ConnectOptions::from(config.database.clone())).await?;
+    let database = connect_database(config.database.clone()).await?;
 
     metrics::register_metrics(metrics_registry)?;
 
