@@ -240,8 +240,16 @@ mod tests {
             RequestType::GetTokenLargestAccounts,
             RequestType::SimulateTransaction,
         ] {
-            let query =
-                get_body_query(request_type, "", "", None, Some(1), None, 10, Some("liquid"));
+            let query = get_body_query(
+                request_type,
+                "",
+                "",
+                None,
+                Some(1),
+                None,
+                10,
+                Some("liquid"),
+            );
             assert!(query.contains(&own), "{request_type:?}: {query}");
         }
     }

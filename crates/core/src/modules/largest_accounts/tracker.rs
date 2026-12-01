@@ -122,7 +122,10 @@ struct TrackerState {
 
 impl TrackerState {
     fn record_tombstone(&mut self, pubkey: Pubkey, slot: u64, write_version: u64) {
-        let entry = self.tombstones.entry(pubkey).or_insert((slot, write_version));
+        let entry = self
+            .tombstones
+            .entry(pubkey)
+            .or_insert((slot, write_version));
         if (slot, write_version) > *entry {
             *entry = (slot, write_version);
         }
@@ -144,7 +147,10 @@ impl TrackerState {
         };
         if (slot, write_version) > (entry.slot, entry.write_version) {
             top.entries.remove(&pubkey);
-            if top.cached_min.is_some_and(|(min_pubkey, _)| min_pubkey == pubkey) {
+            if top
+                .cached_min
+                .is_some_and(|(min_pubkey, _)| min_pubkey == pubkey)
+            {
                 top.refresh_cached_min();
             }
             if !is_sentinel(&mint) {
@@ -411,15 +417,24 @@ impl LargestAccountsSeed {
 
         self.observe(SOL_SENTINEL_MINT, pubkey, lamports, slot, write_version);
 
-        if (owner == &TOKEN_PROGRAM_ID || owner == &TOKEN_2022_PROGRAM_ID) && data.len() >= 72
+        if (owner == &TOKEN_PROGRAM_ID || owner == &TOKEN_2022_PROGRAM_ID)
+            && data.len() >= 72
             && let Ok(mint) = Pubkey::try_from(&data[0..32])
-                && self.tracked_mints.contains(&mint) {
-                    let amount = u64::from_le_bytes(data[64..72].try_into().unwrap());
-                    self.observe(mint, pubkey, amount, slot, write_version);
-                }
+            && self.tracked_mints.contains(&mint)
+        {
+            let amount = u64::from_le_bytes(data[64..72].try_into().unwrap());
+            self.observe(mint, pubkey, amount, slot, write_version);
+        }
     }
 
-    pub fn observe(&mut self, mint: Pubkey, pubkey: Pubkey, amount: u64, slot: u64, write_version: u64) {
+    pub fn observe(
+        &mut self,
+        mint: Pubkey,
+        pubkey: Pubkey,
+        amount: u64,
+        slot: u64,
+        write_version: u64,
+    ) {
         let Some(k) = self.k_of(&mint) else {
             return;
         };
@@ -450,7 +465,10 @@ impl LargestAccountsSeed {
         });
         entries.dedup_by_key(|entry| entry.pubkey);
         entries.sort_unstable_by_key(|entry| {
-            (std::cmp::Reverse(entry.amount), std::cmp::Reverse(entry.pubkey))
+            (
+                std::cmp::Reverse(entry.amount),
+                std::cmp::Reverse(entry.pubkey),
+            )
         });
         entries.truncate(k);
     }
@@ -499,8 +517,7 @@ impl LargestAccountsTracker {
         if sol_k.is_none() && token.is_none() {
             return Self::default();
         }
-        let (tracked_mints, token_k) =
-            token.unwrap_or((HashSet::new(), super::PERSISTED_TOP_N));
+        let (tracked_mints, token_k) = token.unwrap_or((HashSet::new(), super::PERSISTED_TOP_N));
         let mut mints: HashMap<Pubkey, MintTop> = tracked_mints
             .iter()
             .map(|mint| (*mint, MintTop::default()))
@@ -527,7 +544,9 @@ impl LargestAccountsTracker {
 
     /// True when the SOL/class sentinel tops are maintained (`[largest-accounts]`).
     pub fn sol_tracking_enabled(&self) -> bool {
-        self.0.as_deref().is_some_and(|shared| shared.sol_k.is_some())
+        self.0
+            .as_deref()
+            .is_some_and(|shared| shared.sol_k.is_some())
     }
 
     /// True when per-mint token tops are maintained (`[token-largest-accounts]`).
@@ -541,8 +560,7 @@ impl LargestAccountsTracker {
         let Some(shared) = &self.0 else {
             return false;
         };
-        Pubkey::try_from(mint_bytes)
-            .is_ok_and(|mint| shared.tracked_mints.contains(&mint))
+        Pubkey::try_from(mint_bytes).is_ok_and(|mint| shared.tracked_mints.contains(&mint))
     }
 
     pub fn new_seed(&self) -> Option<LargestAccountsSeed> {
@@ -608,7 +626,13 @@ impl LargestAccountsTracker {
             if let Some(current_mint) = state.member_index.get(&pubkey).copied()
                 && update_mint != Some(current_mint)
             {
-                state.remove_member(current_mint, pubkey, slot, update.write_version, &mut touched);
+                state.remove_member(
+                    current_mint,
+                    pubkey,
+                    slot,
+                    update.write_version,
+                    &mut touched,
+                );
             }
             if update.lamports == 0 {
                 if bootstrapping {
@@ -920,10 +944,7 @@ mod tests {
         let rows = token_rows(&outcome).unwrap();
         assert_eq!(rows.len(), PERSISTED_TOP_N);
         assert!(!rows.iter().any(|(pubkey, _)| *pubkey == pk(2)));
-        let outcome = tracker.apply_block(
-            101,
-            [(pk(22), pending_sol(0, 23))].into(),
-        );
+        let outcome = tracker.apply_block(101, [(pk(22), pending_sol(0, 23))].into());
         let rows = token_rows(&outcome).unwrap();
         assert_eq!(rows.len(), PERSISTED_TOP_N);
         assert!(rows.iter().any(|(pubkey, _)| *pubkey == pk(2)));
@@ -1042,11 +1063,7 @@ mod tests {
         go_live(&tracker);
         let outcome = tracker.apply_block(
             100,
-            [
-                (pk(1), pending_sol(500, 1)),
-                (pk(2), pending_sol(900, 1)),
-            ]
-            .into(),
+            [(pk(1), pending_sol(500, 1)), (pk(2), pending_sol(900, 1))].into(),
         );
         let sol = outcome
             .records

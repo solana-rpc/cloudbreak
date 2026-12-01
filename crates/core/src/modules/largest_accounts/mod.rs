@@ -53,7 +53,9 @@ mod tracker;
 
 pub use prune::{prune_largest_accounts, spawn_largest_accounts_pruner};
 pub use read::fetch_record;
-pub use tracker::{BlockOutcome, LargestAccountsSeed, LargestAccountsTracker, PendingLargestAccount};
+pub use tracker::{
+    BlockOutcome, LargestAccountsSeed, LargestAccountsTracker, PendingLargestAccount,
+};
 
 use solana_pubkey::Pubkey;
 

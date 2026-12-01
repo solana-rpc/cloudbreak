@@ -246,7 +246,6 @@ pub async fn insert_recent_blockhash(
     }
 }
 
-
 /// The latest persisted slot for each commitment level, plus the finalized→confirmed lag.
 ///
 /// The `slots` table holds exactly one row per commitment (its primary key), updated to the

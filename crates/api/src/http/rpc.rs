@@ -669,7 +669,10 @@ async fn process_single_request(
             }
         }
         _ => {
-            let reason = if matches!(method, "getVoteAccounts" | "simulateTransaction" | "getSupply") {
+            let reason = if matches!(
+                method,
+                "getVoteAccounts" | "simulateTransaction" | "getSupply"
+            ) {
                 "not enabled on this node"
             } else {
                 "unknown method"

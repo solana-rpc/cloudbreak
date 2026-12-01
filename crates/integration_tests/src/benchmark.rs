@@ -116,8 +116,8 @@ pub async fn run(args: &BenchmarkArgs) -> Result<()> {
 
     // Spawner loop (runs for `duration` seconds)
     tokio::spawn(async move {
-        let mut deadline = (!start_on_first_request)
-            .then(|| Instant::now() + Duration::from_secs(duration_secs));
+        let mut deadline =
+            (!start_on_first_request).then(|| Instant::now() + Duration::from_secs(duration_secs));
         let mut idx: usize = 0;
         let mut pending: VecDeque<sources::BenchRequest> = VecDeque::new();
         let mut drained_initial = false;
@@ -134,7 +134,8 @@ pub async fn run(args: &BenchmarkArgs) -> Result<()> {
             let permit = semaphore.clone().try_acquire_owned();
 
             let request = if replay_once {
-                if pending.is_empty() && (!drained_initial || requests_rx.has_changed().unwrap_or(false))
+                if pending.is_empty()
+                    && (!drained_initial || requests_rx.has_changed().unwrap_or(false))
                 {
                     drained_initial = true;
                     pending.extend(requests_rx.borrow_and_update().iter().cloned());
@@ -442,7 +443,8 @@ async fn process_request(
 
     // Comparison-disabled path keeps the legacy one-sided behavior (just rpc1).
     let Some(comparison_config) = comparison_config else {
-        let (json, duration) = utils::send_rpc_request(client, rpc1, request, Some(bw_meter)).await?;
+        let (json, duration) =
+            utils::send_rpc_request(client, rpc1, request, Some(bw_meter)).await?;
         utils::print_request_result(request, duration, &json, rpc1, &encoding, print_config);
         if let Err(e) = results_tx.send(BenchResult {
             duration,

@@ -1,0 +1,2 @@
+# Commits that `git blame` skips: mechanical changes such as formatting.
+# GitHub reads this file. Locally: git config blame.ignoreRevsFile .git-blame-ignore-revs
