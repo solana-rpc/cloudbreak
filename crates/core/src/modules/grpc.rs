@@ -190,6 +190,7 @@ pub fn subscribe_grpc_with_reconnection(
                 )]),
                 blocks_meta: HashMap::new(),
                 entry: HashMap::new(),
+                block_footer: HashMap::new(),
                 commitment: Some(commitment as i32),
                 accounts_data_slice: Vec::new(),
                 ping: None,

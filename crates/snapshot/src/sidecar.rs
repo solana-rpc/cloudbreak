@@ -455,7 +455,9 @@ pub fn unpack_compressed_snapshot<P: Into<PathBuf>>(
         stake_data.voters.iter().filter(|v| v.in_epoch_set).count(),
     );
 
-    let AccountsDbFields(accounts_metadata, _, accountsdb_fields_slot, ..) = accounts_db_fields;
+    // The storage map is not read: Agave 4.4 writes it empty, and `AccountsFile` takes each
+    // storage's length from the file itself.
+    let AccountsDbFields(_, _, accountsdb_fields_slot, ..) = accounts_db_fields;
 
     assert_eq!(slot, accountsdb_fields_slot);
     assert_eq!(slot, bank_fields.slot);
@@ -467,7 +469,6 @@ pub fn unpack_compressed_snapshot<P: Into<PathBuf>>(
 
     for entry in std::fs::read_dir(accounts_dir)?.filter_map(|entry| entry.ok()) {
         let path = entry.path();
-        let file_size = std::fs::metadata(&path)?.len() as usize;
         let file_name = entry.file_name().to_string_lossy().to_string();
 
         let (slot_str, id_str) = file_name
@@ -476,50 +477,8 @@ pub fn unpack_compressed_snapshot<P: Into<PathBuf>>(
         let slot = slot_str.parse::<u64>()?;
         let id = id_str.parse::<u64>()?;
 
-        let accounts_metadata = match accounts_metadata.get(&slot) {
-            Some(accounts_metadata) => accounts_metadata,
-            None => {
-                tracing::error!(
-                    "accounts_metadata not found for slot: {} - file_size: {} - write_version: {}",
-                    slot,
-                    file_size,
-                    id
-                );
-                account_file_data.push(return_default_account_file_data(path, slot, file_size, id));
-                continue;
-            }
-        };
-
-        let mut size = None;
-        for account in accounts_metadata {
-            if account.id as u64 == id {
-                size = Some(account.accounts_current_len);
-                break;
-            }
-        }
-        let size = match size {
-            Some(size) => size,
-            None => {
-                tracing::error!(
-                    "size not found for write version: {} and slot: {} - file_size: {} - accounts_metadata: {:?}",
-                    id,
-                    slot,
-                    file_size,
-                    accounts_metadata
-                );
-                account_file_data.push(return_default_account_file_data(path, slot, file_size, id));
-                continue;
-            }
-        };
-
-        if size != file_size {
-            // Since 4.2.1 this is expected to happen for all files marked as "obsolete"
-            tracing::debug!(target: "unpack_compressed_snapshot", "size mismatch for id: {} and slot: {}", id, slot);
-        }
-
         account_file_data.push(AccountFileData {
             path,
-            size,
             slot,
             write_version: id,
         });
@@ -540,23 +499,6 @@ pub fn unpack_compressed_snapshot<P: Into<PathBuf>>(
 
 pub struct AccountFileData {
     pub path: PathBuf,
-    pub size: usize,
     pub slot: u64,
     pub write_version: u64,
-}
-
-/// If for some reason we don't file the account file we are looking for (or the write version doesn't match)
-///  we use the file name for getting the write version and the file size for the default account file data
-fn return_default_account_file_data(
-    path: PathBuf,
-    slot: u64,
-    file_size: usize,
-    write_version: u64,
-) -> AccountFileData {
-    AccountFileData {
-        path,
-        size: file_size,
-        slot,
-        write_version,
-    }
 }
