@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::SystemTime;
 
 use crate::config::{DbCheckConfig, RpcEndpoint};
-use crate::response_comparison::ReponseComparison;
+use crate::response_comparison::ResponseComparison;
 use crate::utils;
 
 pub struct AccountDbInfo {
@@ -23,7 +23,7 @@ pub struct AccountDbInfo {
 
 pub async fn check_differing_accounts(
     client: &reqwest::Client,
-    response_comparison: &ReponseComparison,
+    response_comparison: &ResponseComparison,
     db_check_config: &DbCheckConfig,
     rpc1: &RpcEndpoint,
     rpc2: &RpcEndpoint,

@@ -41,7 +41,7 @@ pub struct MintState {
     pub decimals: u8,
     /// `None` for the ~99.99% of mints without a config.
     pub configs: Option<Box<MintConfigs>>,
-    /// An inmutable mint means nothing that `jsonParsed` reads can change.
+    /// An immutable mint means nothing that `jsonParsed` reads can change.
     /// [`MintState::from_mint`] sets it from the data: `false` with `MintCloseAuthority`,
     /// `InterestBearingConfig` or `ScaledUiAmount`, else `true`.
     /// A `true` is only confirmed by [`MintState::classify`] with the mint's program owner.

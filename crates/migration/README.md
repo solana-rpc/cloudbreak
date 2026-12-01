@@ -120,41 +120,59 @@ cargo run -p cloudbreak-migration -- up -u "postgres://..."
 The migration binary still uses the `sea-orm-cli` subcommand parser, so any flag accepted by `sea-orm-migration` works (e.g. `-u <url>`, `-s <schema>`, `-n <count>`).
 
 - Generate a new migration file
+
   ```sh
   cargo run -p cloudbreak-migration -- generate MIGRATION_NAME
   ```
+
 - Apply all pending migrations
+
   ```sh
   cargo run -p cloudbreak-migration
   ```
+
   ```sh
   cargo run -p cloudbreak-migration -- up
   ```
+
 - Apply first 10 pending migrations
+
   ```sh
   cargo run -p cloudbreak-migration -- up -n 10
   ```
+
 - Rollback last applied migration
+
   ```sh
   cargo run -p cloudbreak-migration -- down
   ```
+
 - Rollback last 10 applied migrations
+
   ```sh
   cargo run -p cloudbreak-migration -- down -n 10
   ```
+
 - Drop all tables from the database, then reapply all migrations
+
   ```sh
   cargo run -p cloudbreak-migration -- fresh
   ```
+
 - Rollback all applied migrations, then reapply all migrations
+
   ```sh
   cargo run -p cloudbreak-migration -- refresh
   ```
+
 - Rollback all applied migrations
+
   ```sh
   cargo run -p cloudbreak-migration -- reset
   ```
+
 - Check the status of all migrations
+
   ```sh
   cargo run -p cloudbreak-migration -- status
   ```

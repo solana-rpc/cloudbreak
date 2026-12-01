@@ -89,7 +89,7 @@ pub async fn run(config: &str) -> CloudbreakResult<()> {
         .await
         .expect("Failed to upsert indexer filter");
 
-    // Buffer layer that allows to keep track of falling behind ocurrences (and help recovering from them)
+    // Buffer layer that allows to keep track of falling behind occurrences (and help recovering from them)
     let (buffer_channel_tx, buffer_channel_rx) =
         tokio::sync::mpsc::channel(config.grpc.sources_channel_size);
 

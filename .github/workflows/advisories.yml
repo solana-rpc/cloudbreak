@@ -1,0 +1,37 @@
+name: advisories
+
+# New RustSec advisories land often. On a PR they are annotations only;
+# on main and in the daily run they fail until fixed or documented in deny.toml.
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "**/Cargo.toml"
+      - Cargo.lock
+      - deny.toml
+      - .github/workflows/advisories.yml
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 6 * * *"
+
+permissions:
+  contents: read
+
+jobs:
+  advisories:
+    name: advisories
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: step-security/harden-runner@v2.23.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@v2.90.8
+        with:
+          tool: cargo-deny
+      - run: cargo deny --locked check advisories
+        continue-on-error: ${{ github.event_name == 'pull_request' }}

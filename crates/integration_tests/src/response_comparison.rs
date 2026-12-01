@@ -47,7 +47,7 @@ pub struct IterationCapture {
     pub db_probe: Option<DbProbeResult>,
 }
 
-pub struct ReponseComparison {
+pub struct ResponseComparison {
     pub response1: JsonValue,
     pub response2: JsonValue,
     pub duration1: u128,
@@ -465,7 +465,7 @@ pub async fn compare_with_slot_compensation(
     rpc1: &RpcEndpoint,
     rpc2: &RpcEndpoint,
     request: &JsonValue,
-    response_comparison: &mut ReponseComparison,
+    response_comparison: &mut ResponseComparison,
     comparison_config: &ComparisonConfig,
     encoding: &str,
     request_type: RequestType,

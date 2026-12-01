@@ -1,0 +1,5 @@
+# Markdown lint config for `rumdl` (CI and `just ci`).
+# MD013 off: prose is not hard-wrapped. MD033 off: docs use HTML such as <details>.
+[global]
+disable = ["MD013", "MD033"]
+exclude = ["target"]

@@ -262,7 +262,7 @@ pub struct BenchResult {
 /// no-context retry). Used identically for the original request and any
 /// retry-in-place re-run.
 struct ComparisonOutcome {
-    response_comparison: response_comparison::ReponseComparison,
+    response_comparison: response_comparison::ResponseComparison,
     compare_result: response_comparison::CompareResponsesResult,
     /// Total internal retries spent on slot compensation + no-context retry
     /// (for the per-request log line; orthogonal to retry-in-place).
@@ -318,7 +318,7 @@ async fn run_comparison(
         });
     }
 
-    let mut response_comparison = response_comparison::ReponseComparison {
+    let mut response_comparison = response_comparison::ResponseComparison {
         response1: json1,
         response2: json2,
         duration1,
@@ -372,7 +372,7 @@ async fn run_comparison(
             });
         }
 
-        response_comparison = response_comparison::ReponseComparison {
+        response_comparison = response_comparison::ResponseComparison {
             response1: ctx_json1,
             response2: ctx_json2,
             duration1: ctx_dur1,

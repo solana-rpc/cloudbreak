@@ -39,7 +39,7 @@ Support for paginated responses to queries is planned, enabling clients to effic
 
 ## Architecture Overview
 
-```
+```text
                                 ┌────────────────┐
                                 │  Solana Node   │
                                 │  (Yellowstone  │
@@ -265,6 +265,7 @@ For local development you have two options:
    - Config mounted from `./tracker-config.yml`.
 
    This is what the example configs point at out of the box and requires no extra setup.
+
 2. **Point the indexer at any tracker endpoint you already have access to.** Simply set `[snapshot.tracker_endpoint].endpoint` in `cloudbreak.index.toml` (and `[tracker_endpoint].endpoint` in `cloudbreak.snapshot.toml` if you use the standalone snapshot subcommand) to the URL of an existing `solcluster tracker` instance, and remove or ignore the `solana-tracker` Compose service.
 
 ### `tracker-config.yml`
@@ -906,7 +907,7 @@ Set `[gpa-cache]` in the API config to enable an in-memory cache for `getProgram
 
 `jsonParsed` token responses need each account's mint decimals and the mint's interest-bearing and scaled-UI configs. The mint cache keeps that data in memory. `getTokenAccountsByOwner`, `getTokenAccountsByDelegate`, `getTokenAccountsByMint` and token-program `getProgramAccounts` then read it without a Postgres lookup. Enable `[mint-cache]` on the indexer and on the API.
 
-**Indexer**
+#### Indexer
 
 - The indexer keeps every mint in memory, immutable ones included (without them, every mint or burn of one would look like a new mint and rewrite its row). While the startup snapshot loads, each snapshot mint and close goes into the in-memory copy, and every 50,000 changed keys are written to `mints` in the background. Confirmed blocks that arrive meanwhile go into the same copy. Per mint, the higher slot wins, so files and blocks can arrive in any order.
 - A close can arrive before the mint it closes (in a snapshot file or block read earlier). Until the bootstrap ends, such a close waits in `closed_pending` and is applied at the end.
@@ -920,7 +921,7 @@ One row per mint: `pubkey`, `slot` (the slot of the last change), `decimals`, `m
 
 A Tokenkeg mint, or a Token-2022 mint without `MintCloseAuthority`, `InterestBearingConfig` and `ScaledUiAmount`, is immutable: nothing `jsonParsed` reads can change. The cache keeps only its decimals, with no slot. Every other mint is mutable and keeps the slot of its last change.
 
-**Tombstones**
+#### Tombstones
 
 A close is stored as a row with `closed = true` and the close slot. The row is never deleted, for four reasons:
 
@@ -931,7 +932,7 @@ A close is stored as a row with `closed = true` and the close slot. The row is n
 
 Tombstones are not pruned. If pruning is added later, the API must know the pruning horizon and do a full reload when its `applied_through` is below it.
 
-**API**
+#### API
 
 - The `[grpc]` feed buffers the mint changes of every processed block, by slot and blockhash.
 - On each confirmed `slots` notification, the slot syncronizer first applies the buffered changes of that block and its unapplied ancestors, then publishes the slot. The cache is current through every slot a request can pick.
@@ -939,7 +940,7 @@ Tombstones are not pruned. If pruning is added later, the API must know the prun
 - At startup, the background task waits until `last_db_slot` is set (the indexer bootstrap wrote the table), reads it, and only then loads the whole table in pages of 100,000 rows (each page one short query, so `api-queries-timeout` applies). The loaded rows hold at least every change through that slot, and the buffer holds the blocks after it. Until the load ends, every lookup reads Postgres.
 - When the indexer turns healthy again after a gap repair, the API reloads the rows changed since it turned unhealthy, in the same background task, once `last_db_slot` covers the confirmed slot.
 
-**Lookups**
+#### Lookups
 
 Each request picks its slot once and uses it for its accounts and its mints.
 
@@ -1214,7 +1215,7 @@ New optional modules follow two rules. The mint cache is the reference: `MintCac
 - When the module needs other sections, `XConfig` checks them in `check_required_modules(&self, config)`. The check does nothing while the module is disabled. A section that two binaries share has one check per binary, for example `check_required_api_modules` and `check_required_indexer_modules`.
 - The binary runs these checks at startup, before it builds any module. A failed check stops startup with an error.
 
-**Module: a null-object handle**
+#### Module: a null-object handle
 
 - The handle is `pub struct X(Option<Arc<Inner>>)` and derives `Clone` and `Default`. `Default` is the disabled handle.
 - `X::from_config(Option<&XConfig>)` returns the disabled handle when the section is absent or `enabled = false`. It is the only place where config becomes the module.
@@ -1384,7 +1385,7 @@ The process stays up until the target slot is finalized and the next covering sn
 
 When the hash-check fails, `snapshot-diff` shows which pubkeys differ between the indexer DB and the snapshot, instead of just a hash mismatch. It scans the snapshot into per-prefix temp files, then compares them against the DB filtered by `slot <= target_slot` and the configured program selector.
 
-```
+```text
 cargo run -p cloudbreak -- --config ./cloudbreak.index.toml snapshot-diff \
     --target-slot 416520592 \
     --full-snapshot /path/to/snapshot-...tar.zst \
@@ -1396,7 +1397,7 @@ Optional flags: `--prefix 0a1b` to scan only a single 16-bit prefix, `--keep-tmp
 
 Output ends with four counters:
 
-```
+```text
 match: <pubkeys identical in both>
 mismatch: <pubkeys present in both but with different state>
 only_in_snapshot: <pubkeys in snapshot but missing/older in DB>
