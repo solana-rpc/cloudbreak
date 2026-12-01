@@ -52,7 +52,7 @@ jobs:
       - name: unwrap report (api)
         continue-on-error: true
         run: |
-          cargo clippy -p cloudbreak-api --lib --locked --message-format=short -- -W clippy::unwrap_used 2>&1 \
+          cargo clippy -p cloudbreak-api --lib --locked --color never --message-format=short -- -W clippy::unwrap_used 2>&1 \
             | grep '^crates/api/' | grep -F 'unwrap()' \
             | sed -E 's/^([^:]+):([0-9]+):([0-9]+): warning: (.*)$/::warning file=\1,line=\2,col=\3::\4/' || true
 

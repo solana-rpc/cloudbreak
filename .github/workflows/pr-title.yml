@@ -36,3 +36,4 @@ jobs:
             ci
             docs
             release
+            workspace
