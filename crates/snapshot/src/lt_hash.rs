@@ -3,6 +3,9 @@
  * Copyright 2025-2026 Triton One Limited. All rights reserved.
  */
 
+// Diagnostic output for `cloudbreak snapshot-diff`.
+#![allow(clippy::print_stdout, clippy::print_stderr)]
+
 use agave_fs::FileInfo;
 use anyhow::{Context, Result};
 use cloudbreak_core::AccountSelectorConfig;
@@ -265,7 +268,7 @@ pub fn extract_lt_hash_from_snapshot_metadata(metadata_path: &Path) -> Result<Lt
 
     let lt_hash_bytes = &file_bytes[file_bytes.len() - 2048..];
     let mut lt_hash_array = [0u16; 1024];
-    for (i, chunk) in lt_hash_bytes.chunks_exact(2).enumerate() {
+    for (i, chunk) in lt_hash_bytes.as_chunks::<2>().0.iter().enumerate() {
         lt_hash_array[i] = u16::from_le_bytes([chunk[0], chunk[1]]);
     }
     Ok(LtHash(lt_hash_array))

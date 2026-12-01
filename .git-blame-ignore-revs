@@ -1,2 +1,5 @@
 # Commits that `git blame` skips: mechanical changes such as formatting.
 # GitHub reads this file. Locally: git config blame.ignoreRevsFile .git-blame-ignore-revs
+
+# chore: pin Rust to 1.98.1 and format the workspace (#82)
+84dfcb813d5cc6f98cebca4f6d22bb24e43b6a34

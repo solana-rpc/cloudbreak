@@ -36,7 +36,6 @@ cloudbreak-api = { workspace = true }
 tokio = { workspace = true }
 thiserror = { workspace = true }
 prometheus = { workspace = true }
-lazy_static = { workspace = true }
 anyhow = { workspace = true }
 hyper = { workspace = true }
 hyper-util = { workspace = true }
@@ -46,3 +45,6 @@ solana-client = { workspace = true }
 
 solana-lattice-hash = { workspace = true }
 hex = { workspace = true }
+
+[lints]
+workspace = true

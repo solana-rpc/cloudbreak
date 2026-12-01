@@ -86,7 +86,7 @@ pub fn decode_record(bytes: &[u8]) -> Option<Vec<(Pubkey, u64)>> {
         return None;
     }
     let mut rows = Vec::with_capacity(bytes.len() / RECORD_ENTRY_SIZE);
-    for chunk in bytes.chunks_exact(RECORD_ENTRY_SIZE) {
+    for chunk in bytes.as_chunks::<RECORD_ENTRY_SIZE>().0 {
         let pubkey = Pubkey::try_from(&chunk[..32]).ok()?;
         let amount = u64::from_le_bytes(chunk[32..].try_into().ok()?);
         rows.push((pubkey, amount));

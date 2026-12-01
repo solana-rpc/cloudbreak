@@ -270,7 +270,7 @@ impl TrackerState {
             .iter()
             .map(|(pubkey, entry)| (*pubkey, entry.amount))
             .collect();
-        victims.sort_unstable_by(|a, b| (a.1, a.0).cmp(&(b.1, b.0)));
+        victims.sort_unstable_by_key(|a| (a.1, a.0));
         victims.truncate(top.entries.len() - k);
         for (pubkey, amount) in victims {
             top.entries.remove(&pubkey);

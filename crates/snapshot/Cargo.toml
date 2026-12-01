@@ -49,6 +49,8 @@ tempfile = { workspace = true }
 zstd = { workspace = true }
 tar = { workspace = true }
 solana-account = { workspace = true }
-lazy_static = { workspace = true }
 solana-lattice-hash = { workspace = true }
 blake3 = { workspace = true }
+
+[lints]
+workspace = true

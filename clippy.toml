@@ -1,0 +1,6 @@
+disallowed-macros = [
+  { path = "lazy_static::lazy_static", reason = "Use std::sync::LazyLock.", allow-invalid = true },
+]
+disallowed-methods = [
+  { path = "lazy_static::initialize", reason = "Use std::sync::LazyLock::force.", allow-invalid = true },
+]

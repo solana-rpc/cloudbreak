@@ -61,7 +61,6 @@ solana-nonce-account = "5.0.0"
 futures = "0.3.31"
 rust_decimal = "1.37.1"
 pin-project = "1.1.10"
-lazy_static = "1.5.0"
 hyper = { version = "1.6.0", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio", "server", "server-auto", "http1"] }
 http-body-util = "0.1.3"
@@ -132,3 +131,9 @@ cloudbreak-index = { path = "crates/index" }
 cloudbreak-core = { path = "crates/core" }
 cloudbreak-entity = { path = "crates/entity" }
 cloudbreak-query-tracker = { path = "crates/query-tracker" }
+
+[workspace.lints.clippy]
+dbg_macro = "deny"
+print_stderr = "deny"
+print_stdout = "deny"
+todo = "deny"
