@@ -109,7 +109,7 @@ tracing-subscriber = { version = "0.3.19", features = ["env-filter", "fmt"] }
 urlencoding = "2.1.3"
 yellowstone-grpc-client = { git = "https://github.com/rpcpool/yellowstone-grpc", tag = "v17.0.3+solana.4.4.2" }
 yellowstone-grpc-proto = { git = "https://github.com/rpcpool/yellowstone-grpc", tag = "v17.0.3+solana.4.4.2", default-features = false }
-zstd = "0.13"
+zstd = "0.14"
 
 cloudbreak-api = { path = "crates/api" }
 cloudbreak-core = { path = "crates/core" }
