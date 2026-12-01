@@ -21,6 +21,9 @@ updates:
       - dependency-name: "agave-*"
       - dependency-name: "spl-*"
       - dependency-name: "yellowstone-grpc-*"
+      # Major bumps often need code changes and crates that move together (for example opentelemetry): done by hand.
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
       # Moves with Agave: crates shared with Agave that break when bumped alone.
       # Add an entry when a Dependabot PR fails for that reason, with the version we want and why.
 
