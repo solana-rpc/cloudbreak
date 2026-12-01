@@ -92,13 +92,12 @@ pub async fn get_program_accounts(
     if let Some(min_context_slot) = config.account_config.min_context_slot
         && latest_slot < min_context_slot
     {
-        return Err(RpcError::MinContextSlotNotReached { context_slot: latest_slot });
+        return Err(RpcError::MinContextSlotNotReached {
+            context_slot: latest_slot,
+        });
     }
 
-    let context_slot = config
-        .with_context
-        .unwrap_or(false)
-        .then_some(latest_slot);
+    let context_slot = config.with_context.unwrap_or(false).then_some(latest_slot);
 
     let sql_filters = SqlFilters::build(&program, config.filters.as_deref().unwrap_or(&[]), label)?;
     let metrics_data = GpaMetricsData::new(sql_filters.label.clone());

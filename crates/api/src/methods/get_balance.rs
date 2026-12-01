@@ -46,7 +46,9 @@ pub async fn get_balance(
             if let Some(min_context_slot) = config.min_context_slot
                 && blocks.slot < min_context_slot
             {
-                return Err(RpcError::MinContextSlotNotReached { context_slot: blocks.slot });
+                return Err(RpcError::MinContextSlotNotReached {
+                    context_slot: blocks.slot,
+                });
             }
             return Ok(RpcResponse {
                 context: RpcResponseContext {

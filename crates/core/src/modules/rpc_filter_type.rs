@@ -276,10 +276,8 @@ mod tests {
     // The base64 text changed in 4.4: base64 0.23 prints DecodeError via Display, 0.22 derived it.
     #[test]
     fn test_invalid_param_text_matches_agave() {
-        let oversized = RpcFilterType::Memcmp(Memcmp::new(
-            0,
-            MemcmpEncodedBytes::Base58("1".repeat(200)),
-        ));
+        let oversized =
+            RpcFilterType::Memcmp(Memcmp::new(0, MemcmpEncodedBytes::Base58("1".repeat(200))));
         let err = oversized.verify().unwrap_err();
         assert_eq!(err.invalid_param_text(), "DataTooLarge");
 

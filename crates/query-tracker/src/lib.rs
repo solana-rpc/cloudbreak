@@ -83,8 +83,8 @@ pub use error::{QueryTrackerError, QueryTrackerResult};
 
 use crate::modules::store::Store;
 use crate::server::AppState;
-use cloudbreak_core::{QueryTrackerServiceConfig, TryLoadConfig};
 use cloudbreak_core::utils::secret::connect_database;
+use cloudbreak_core::{QueryTrackerServiceConfig, TryLoadConfig};
 use std::sync::Arc;
 use tracing::info;
 

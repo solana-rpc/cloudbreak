@@ -69,10 +69,11 @@ pub async fn get_token_supply(
 
     let data: &[u8] = &account.data;
 
-    let mint_state =
-        StateWithExtensions::<Mint>::unpack(data).map_err(|_| RpcError::MintCouldNotBeUnpacked {
+    let mint_state = StateWithExtensions::<Mint>::unpack(data).map_err(|_| {
+        RpcError::MintCouldNotBeUnpacked {
             mint: pubkey.to_string(),
-        })?;
+        }
+    })?;
 
     let supply = mint_state.base.supply;
     let additional_mint_data =
