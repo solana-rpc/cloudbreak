@@ -3,3 +3,7 @@
 [global]
 disable = ["MD013", "MD033"]
 exclude = ["target"]
+
+# The PR template opens with a comment for the author, not a heading.
+[per-file-ignores]
+".github/pull_request_template.md" = ["MD041"]
