@@ -107,6 +107,13 @@ pub async fn simulate_transaction(
     let mut versioned_tx: VersionedTransaction = bincode::deserialize(&tx_bytes).map_err(|_| {
         RpcError::InvalidParamsWithMessage("failed to deserialize transaction".to_string())
     })?;
+    // Agave reports any structural sanitize failure with this one fixed text.
+    versioned_tx.sanitize().map_err(|_| {
+        RpcError::InvalidParamsWithMessage(format!(
+            "invalid transaction: {}",
+            TransactionError::SanitizeFailure
+        ))
+    })?;
 
     let requested_addresses: Vec<Pubkey> = match &config.accounts {
         Some(accounts_config) => {
@@ -507,9 +514,9 @@ fn decode_transaction(data: &str, encoding: UiTransactionEncoding) -> Result<Vec
                     PACKET_DATA_SIZE,
                 )));
             }
-            let bytes = bs58::decode(data)
-                .into_vec()
-                .map_err(|e| RpcError::InvalidParamsWithMessage(format!("invalid base58: {e}")))?;
+            let bytes = bs58::decode(data).into_vec().map_err(|e| {
+                RpcError::InvalidParamsWithMessage(format!("invalid base58 encoding: {e:?}"))
+            })?;
             (bytes, PACKET_DATA_SIZE)
         }
         UiTransactionEncoding::Base64 => {
@@ -530,14 +537,14 @@ fn decode_transaction(data: &str, encoding: UiTransactionEncoding) -> Result<Vec
                     max_raw_size,
                 )));
             }
-            let bytes = base64::prelude::BASE64_STANDARD
-                .decode(data)
-                .map_err(|e| RpcError::InvalidParamsWithMessage(format!("invalid base64: {e}")))?;
+            let bytes = base64::prelude::BASE64_STANDARD.decode(data).map_err(|e| {
+                RpcError::InvalidParamsWithMessage(format!("invalid base64 encoding: {e:?}"))
+            })?;
             (bytes, max_raw_size)
         }
         other => {
             return Err(RpcError::InvalidParamsWithMessage(format!(
-                "unsupported transaction encoding: {other:?}"
+                "unsupported encoding: {other}. Supported encodings: base58, base64"
             )));
         }
     };
@@ -1241,6 +1248,25 @@ fn execute(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn decode_err(data: &str, encoding: UiTransactionEncoding) -> String {
+        match decode_transaction(data, encoding) {
+            Err(RpcError::InvalidParamsWithMessage(m)) => m,
+            other => panic!("expected invalid params, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn decode_errors_use_agave_text() {
+        assert_eq!(
+            decode_err("", UiTransactionEncoding::Json),
+            "unsupported encoding: json. Supported encodings: base58, base64"
+        );
+        let base58 = decode_err("0OIl", UiTransactionEncoding::Base58);
+        assert!(base58.starts_with("invalid base58 encoding: "));
+        let base64 = decode_err("!!", UiTransactionEncoding::Base64);
+        assert!(base64.starts_with("invalid base64 encoding: "));
+    }
     use cloudbreak_core::utils::token::LEGACY_TOKEN_PROGRAM_ID;
     use solana_account::Account;
 

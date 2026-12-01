@@ -73,13 +73,9 @@ agave-precompiles = { workspace = true }
 solana-program-runtime = { workspace = true }
 solana-syscalls = { workspace = true }
 solana-builtins = { workspace = true }
-solana-bpf-loader-program = { workspace = true }
 agave-feature-set = { workspace = true }
 agave-reserved-account-keys = { workspace = true }
 solana-epoch-schedule = { workspace = true }
-solana-compute-budget = { workspace = true }
-solana-compute-budget-instruction = { workspace = true }
-solana-svm-feature-set = { workspace = true }
 solana-svm-transaction = { workspace = true }
 solana-runtime-transaction = { workspace = true }
 solana-accounts-db = { workspace = true }
