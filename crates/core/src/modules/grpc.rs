@@ -119,7 +119,7 @@ pub fn subscribe_grpc_with_reconnection(
 
             let mut client = match GeyserGrpcClient::build_from_shared(grpc.endpoint.clone())
                 .expect("Failed to build GeyserGrpcClient")
-                .x_token(Some(grpc.x_token.clone().unwrap_or_default()))
+                .x_token(Some(grpc.x_token.clone().unwrap_or_default().into_inner()))
                 .expect("Failed to set x-token")
                 .max_decoding_message_size(usize::MAX)
                 .accept_compressed(CompressionEncoding::Zstd)

@@ -3,6 +3,7 @@
  * Copyright 2025-2026 Triton One Limited. All rights reserved.
  */
 
+use cloudbreak_core::utils::secret::connect_database;
 use cloudbreak_core::{
     EnvironmentInfo, IndexConfig, Result as CloudbreakResult, TryLoadConfig,
     modules::{
@@ -14,7 +15,7 @@ use cloudbreak_core::{
         supply::{self, SupplyTracker},
     },
 };
-use sea_orm::{ConnectOptions, Database, DatabaseConnection};
+use sea_orm::{ConnectOptions, DatabaseConnection};
 use std::{
     sync::{Arc, Mutex, atomic::AtomicBool},
     time::Duration,
@@ -80,7 +81,7 @@ pub async fn run(config: &str) -> CloudbreakResult<()> {
         pg_opts.options([("statement_timeout", &server_side_timeout)])
     });
 
-    let db = Database::connect(connect_options)
+    let db = connect_database(connect_options)
         .await
         .expect("Failed to connect to database");
 
