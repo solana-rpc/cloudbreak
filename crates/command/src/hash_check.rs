@@ -368,7 +368,7 @@ fn load_prefix_deduped(tmp_dir: &Path, prefix: u16) -> Result<HashMap<[u8; 32], 
     let mut deduped: HashMap<[u8; 32], ([u8; 32], u64, u64, u64)> = HashMap::new();
     let data = std::fs::read(&path)?;
 
-    for chunk in data.chunks_exact(88) {
+    for chunk in data.as_chunks::<88>().0 {
         let mut pubkey = [0u8; 32];
         pubkey.copy_from_slice(&chunk[0..32]);
         let slot = u64::from_le_bytes(chunk[32..40].try_into().unwrap());

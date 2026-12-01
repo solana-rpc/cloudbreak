@@ -186,11 +186,12 @@ async fn process_single_request(
 
             let result = methods::get_account_info::get_account_info(state, pubkey, config).await;
 
-            let status_label = if result.is_ok() {
-                "success"
-            } else {
-                tracing::error!(target: "api_request_errors_count", "getAccountInfo error: {:?}", result.as_ref().unwrap_err());
-                "error"
+            let status_label = match result.as_ref() {
+                Ok(_) => "success",
+                Err(err) => {
+                    tracing::error!(target: "api_request_errors_count", "getAccountInfo error: {:?}", err);
+                    "error"
+                }
             };
             metrics::CLOUDBREAK_API_REQUESTS_TOTAL
                 .with_label_values(&["gAI", status_label])
@@ -216,11 +217,12 @@ async fn process_single_request(
 
             let result = methods::get_balance::get_balance(state, pubkey, config).await;
 
-            let status_label = if result.is_ok() {
-                "success"
-            } else {
-                tracing::error!(target: "api_request_errors_count", "getBalance error: {:?}", result.as_ref().unwrap_err());
-                "error"
+            let status_label = match result.as_ref() {
+                Ok(_) => "success",
+                Err(err) => {
+                    tracing::error!(target: "api_request_errors_count", "getBalance error: {:?}", err);
+                    "error"
+                }
             };
             metrics::CLOUDBREAK_API_REQUESTS_TOTAL
                 .with_label_values(&["getBalance", status_label])
@@ -250,15 +252,16 @@ async fn process_single_request(
             let result =
                 methods::get_multiple_accounts::get_multiple_accounts(state, pubkeys, config).await;
 
-            let status_label = if result.is_ok() {
-                "success"
-            } else {
-                tracing::error!(
-                    target: "api_request_errors_count",
-                    "getMultipleAccounts error: {:?}",
-                    result.as_ref().unwrap_err()
-                );
-                "error"
+            let status_label = match result.as_ref() {
+                Ok(_) => "success",
+                Err(err) => {
+                    tracing::error!(
+                        target: "api_request_errors_count",
+                        "getMultipleAccounts error: {:?}",
+                        err
+                    );
+                    "error"
+                }
             };
             metrics::CLOUDBREAK_API_REQUESTS_TOTAL
                 .with_label_values(&["getMultipleAccounts", status_label])
@@ -405,15 +408,16 @@ async fn process_single_request(
             )
             .await;
 
-            let status_label = if result.is_ok() {
-                "success"
-            } else {
-                tracing::error!(
-                    target: "api_request_errors_count",
-                    "getTokenAccountBalance error: {:?}",
-                    result.as_ref().unwrap_err()
-                );
-                "error"
+            let status_label = match result.as_ref() {
+                Ok(_) => "success",
+                Err(err) => {
+                    tracing::error!(
+                        target: "api_request_errors_count",
+                        "getTokenAccountBalance error: {:?}",
+                        err
+                    );
+                    "error"
+                }
             };
             metrics::CLOUDBREAK_API_REQUESTS_TOTAL
                 .with_label_values(&["getTokenAccountBalance", status_label])
@@ -444,15 +448,16 @@ async fn process_single_request(
             let result =
                 methods::get_token_supply::get_token_supply(state, pubkey, commitment).await;
 
-            let status_label = if result.is_ok() {
-                "success"
-            } else {
-                tracing::error!(
-                    target: "api_request_errors_count",
-                    "getTokenSupply error: {:?}",
-                    result.as_ref().unwrap_err()
-                );
-                "error"
+            let status_label = match result.as_ref() {
+                Ok(_) => "success",
+                Err(err) => {
+                    tracing::error!(
+                        target: "api_request_errors_count",
+                        "getTokenSupply error: {:?}",
+                        err
+                    );
+                    "error"
+                }
             };
             metrics::CLOUDBREAK_API_REQUESTS_TOTAL
                 .with_label_values(&["getTokenSupply", status_label])
@@ -531,15 +536,16 @@ async fn process_single_request(
             )
             .await;
 
-            let status_label = if result.is_ok() {
-                "success"
-            } else {
-                tracing::error!(
-                    target: "api_request_errors_count",
-                    "getTokenLargestAccounts error: {:?}",
-                    result.as_ref().unwrap_err()
-                );
-                "error"
+            let status_label = match result.as_ref() {
+                Ok(_) => "success",
+                Err(err) => {
+                    tracing::error!(
+                        target: "api_request_errors_count",
+                        "getTokenLargestAccounts error: {:?}",
+                        err
+                    );
+                    "error"
+                }
             };
             metrics::CLOUDBREAK_API_REQUESTS_TOTAL
                 .with_label_values(&["getTokenLargestAccounts", status_label])

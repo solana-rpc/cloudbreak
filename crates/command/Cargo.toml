@@ -45,3 +45,6 @@ sea-orm = { workspace = true }
 
 # jemalloc for better memory management
 tikv-jemallocator = { workspace = true }
+
+[lints]
+workspace = true

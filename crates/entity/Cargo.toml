@@ -25,3 +25,6 @@ solana-pubkey = { workspace = true }
 solana-rpc-client-api = { workspace = true }
 solana-account-decoder-client-types = { workspace = true }
 solana-account-decoder = { workspace = true }
+
+[lints]
+workspace = true
