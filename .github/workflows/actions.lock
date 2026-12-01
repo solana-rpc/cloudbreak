@@ -13,14 +13,29 @@ workflows:
         - 'step-security/harden-runner@v2.23.0'
         - 'swatinem/rust-cache@v2.9.3'
         - 'taiki-e/install-action@v2.90.8'
+    '.github/workflows/codeql.yml':
+        - 'actions/checkout@v7.0.1'
+        - 'github/codeql-action@v4.39.5'
+        - 'step-security/harden-runner@v2.23.0'
     '.github/workflows/delete-closed-branch.yml':
         - 'step-security/harden-runner@v2.23.0'
     '.github/workflows/dependency-review.yml':
         - 'actions/checkout@v7.0.1'
         - 'actions/dependency-review-action@v5.0.1'
         - 'step-security/harden-runner@v2.23.0'
+    '.github/workflows/pr-reminders.yml':
+        - 'actions/checkout@v7.0.1'
+        - 'step-security/harden-runner@v2.23.0'
     '.github/workflows/pr-title.yml':
         - 'amannn/action-semantic-pull-request@v6.1.4'
+        - 'step-security/harden-runner@v2.23.0'
+    '.github/workflows/scorecard.yml':
+        - 'actions/checkout@v7.0.1'
+        - 'github/codeql-action@v4.39.5'
+        - 'ossf/scorecard-action@v2.6.0'
+        - 'step-security/harden-runner@v2.23.0'
+    '.github/workflows/stale.yml':
+        - 'actions/stale@v11.0.0'
         - 'step-security/harden-runner@v2.23.0'
     '.github/workflows/workflows-lint.yml':
         - 'actions/checkout@v7.0.1'
@@ -37,6 +52,11 @@ dependencies:
         commit: 'sha1-bbc44d14a204704ccc493733616cd1e93a0321ec'
         owner_id: 44036562
         repo_id: 476372928
+    'actions/stale@v11.0.0':
+        ref: 'v11.0.0'
+        commit: 'sha1-4391f3da665fdf50b6810c1a66712fb9ba21aa93'
+        owner_id: 44036562
+        repo_id: 200437066
     'amannn/action-semantic-pull-request@v6.1.4':
         ref: 'v6.1.4'
         commit: 'sha1-66e72920af32222769c386d81f89656ebcb6d6d5'
@@ -47,6 +67,16 @@ dependencies:
         commit: 'sha1-33d7b85da1a04171e211befe2c739303b9a4c066'
         owner_id: 9919
         repo_id: 259445878
+    'github/codeql-action@v4.39.5':
+        ref: 'v4.39.5'
+        commit: 'sha1-915412ff23e8b7659517e607487dbeae018f2934'
+        owner_id: 9919
+        repo_id: 259445878
+    'ossf/scorecard-action@v2.6.0':
+        ref: 'v2.6.0'
+        commit: 'sha1-23f22cd43608bae7a1f1fa2603d7314dee9538a5'
+        owner_id: 67707773
+        repo_id: 421101922
     'rvben/rumdl@v0.3.6':
         ref: 'v0.3.6'
         commit: 'sha1-8c360f36fec04dc001084f05b52d739b6ff66764'

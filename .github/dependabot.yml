@@ -1,0 +1,40 @@
+# Dependency update PRs. Every update waits 7 days after its release (cooldown).
+# Agave, Solana and Yellowstone crates move only on an agave/<version> branch. Reviewers add the operator label to cargo PRs.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+      day: saturday
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: chore
+      include: scope
+    groups:
+      rust-minor-patch:
+        update-types: [minor, patch]
+    ignore:
+      - dependency-name: "solana-*"
+      - dependency-name: "agave-*"
+      - dependency-name: "spl-*"
+      - dependency-name: "yellowstone-grpc-*"
+      # Moves with Agave: crates shared with Agave that break when bumped alone.
+      # Add an entry when a Dependabot PR fails for that reason, with the version we want and why.
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: saturday
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: ci
+      include: scope
+    labels: [operator:none]
+    groups:
+      github-actions:
+        patterns: ["*"]
