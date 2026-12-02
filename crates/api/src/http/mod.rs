@@ -21,6 +21,7 @@ use cloudbreak_core::{
 };
 use cloudbreak_entity::slots;
 use hyper::StatusCode;
+use sea_orm::sqlx::{self, PgConnection};
 use sea_orm::{DatabaseConnection, EntityTrait};
 use serde::{Deserialize, Serialize};
 use solana_commitment_config::CommitmentLevel;
@@ -236,6 +237,35 @@ impl CloudbreakRpcState {
                 Ok((model.slot as u64, model.block_time))
             }
         }
+    }
+
+    /// Like [`Self::latest_slot_and_block_time`], but reads the `slots` row on `conn`.
+    /// The caller then runs its account query on the same connection.
+    pub async fn latest_slot_and_block_time_on(
+        &self,
+        commitment: CommitmentLevel,
+        conn: &mut PgConnection,
+    ) -> Result<(u64, i64), RpcError> {
+        if self.slot_syncronizer_data.is_some() {
+            return self.latest_slot_and_block_time(commitment).await;
+        }
+        let (slot, block_time, health): (i64, i64, bool) =
+            sqlx::query_as("SELECT slot, block_time, health FROM slots WHERE commitment = $1")
+                .bind(commitment as i32)
+                .fetch_optional(conn)
+                .instrument(tracing::info_span!("slot_db"))
+                .await
+                .map_err(|e| {
+                    tracing::error!("slots query error: {e}");
+                    RpcError::InternalError
+                })?
+                .ok_or(RpcError::InternalError)?;
+
+        if !health {
+            return Err(self.node_unhealthy());
+        }
+
+        Ok((slot as u64, block_time))
     }
 }
 
