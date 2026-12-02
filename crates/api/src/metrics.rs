@@ -174,6 +174,15 @@ lazy_static::lazy_static! {
         ),
         &["method", "route", "reason"],
     ).unwrap();
+    /// Account reads served from processed blocks, by `method` and `source`: `memory` when
+    /// every key is in the blocks, `postgres` when at least one key reads Postgres.
+    pub static ref CLOUDBREAK_API_PROCESSED_READS_TOTAL: IntCounterVec = IntCounterVec::new(
+        Opts::new(
+            "cloudbreak_api_processed_reads_total",
+            "Account reads served from processed blocks, labelled by method and source"
+        ),
+        &["method", "source"],
+    ).unwrap();
     /// Queries accepted for caching that are queued on, or running on, the
     /// blocking pool. Expected to sit near 0; a sustained value means insertion
     /// is falling behind the requests producing it, which delays entries becoming
@@ -374,6 +383,7 @@ pub fn setup_metrics(config: &ApiConfig) -> anyhow::Result<()> {
 
         if config.processed_accounts_enabled() {
             register!(CLOUDBREAK_API_PROCESSED_REQUESTS_TOTAL);
+            register!(CLOUDBREAK_API_PROCESSED_READS_TOTAL);
             register!(PROCESSED_CONFIRM_LATENCY_MS);
         }
 

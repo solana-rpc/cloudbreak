@@ -276,6 +276,12 @@ pub(crate) async fn read_accounts(
         .filter(|(_, from_blocks)| matches!(from_blocks, ProcessedAccount::Unknown))
         .map(|(key, _)| *key)
         .collect();
+    if read.blocks.is_some() {
+        let source = if unknown.is_empty() { "memory" } else { "postgres" };
+        metrics::CLOUDBREAK_API_PROCESSED_READS_TOTAL
+            .with_label_values(&[what, source])
+            .inc();
+    }
 
     let mut found = HashMap::with_capacity(unknown.len());
     if !unknown.is_empty() {
