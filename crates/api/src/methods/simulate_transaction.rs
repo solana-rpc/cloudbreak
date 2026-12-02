@@ -4,7 +4,6 @@ use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
 use agave_feature_set::{FEATURE_NAMES, FeatureSet};
-use solana_syscalls::create_program_runtime_environment;
 use base64::Engine as _;
 use rust_decimal::prelude::ToPrimitive;
 use sea_orm::sqlx::{self, Row};
@@ -12,6 +11,9 @@ use solana_account::{AccountSharedData, ReadableAccount};
 use solana_account_decoder::parse_account_data::AccountAdditionalDataV3;
 use solana_account_decoder::{UiAccountEncoding, encode_ui_account};
 use solana_account_decoder_client_types::{UiAccount, token::UiTokenAmount};
+use solana_accounts_db::account_locks::{
+    DEFAULT_TX_ACCOUNT_LOCKS, TransactionAccountLockLimits, validate_account_locks,
+};
 use solana_address_lookup_table_interface::state::AddressLookupTable;
 use solana_clock::{Epoch, Slot};
 use solana_commitment_config::CommitmentLevel;
@@ -20,6 +22,8 @@ use solana_hash::Hash;
 use solana_loader_v3_interface::state::UpgradeableLoaderState;
 use solana_message::v0::{LoadedAddresses, MessageAddressTableLookup};
 use solana_message::{AccountKeys, AddressLoader, VersionedMessage};
+use solana_nonce_account::verify_nonce_account;
+use solana_packet::PACKET_DATA_SIZE;
 use solana_precompile_error::PrecompileError;
 use solana_program_runtime::execution_budget::{
     SVMTransactionExecutionAndFeeBudgetLimits, SVMTransactionExecutionBudget,
@@ -31,14 +35,11 @@ use solana_program_runtime::loaded_programs::{
 use solana_program_runtime::program_cache_entry::ProgramCacheEntry;
 use solana_pubkey::Pubkey;
 use solana_rpc_client_api::config::RpcSimulateTransactionConfig;
-use solana_accounts_db::account_locks::{
-    DEFAULT_TX_ACCOUNT_LOCKS, TransactionAccountLockLimits, validate_account_locks,
-};
-use solana_runtime_transaction::runtime_transaction::RuntimeTransaction;
-use solana_runtime_transaction::transaction_meta::TransactionConfiguration;
 use solana_rpc_client_api::response::{
     Response as RpcResponse, RpcBlockhash, RpcResponseContext, RpcSimulateTransactionResult,
 };
+use solana_runtime_transaction::runtime_transaction::RuntimeTransaction;
+use solana_runtime_transaction::transaction_meta::TransactionConfiguration;
 use solana_svm::account_loader::{CheckedTransactionDetails, TransactionCheckResult};
 use solana_svm::transaction_balances::{BalanceCollector, SvmTokenInfo};
 use solana_svm::transaction_processing_result::ProcessedTransaction;
@@ -49,19 +50,17 @@ use solana_svm::transaction_processor::{
 use solana_svm_callback::{
     AccountLoadCallback, InvokeContextCallback, TransactionProcessingCallback,
 };
-use solana_nonce_account::verify_nonce_account;
-use solana_packet::PACKET_DATA_SIZE;
 use solana_svm_transaction::svm_message::{SVMMessage, SVMStaticMessage};
+use solana_syscalls::create_program_runtime_environment;
 use solana_transaction::sanitized::{MessageHash, SanitizedTransaction};
 use solana_transaction::versioned::VersionedTransaction;
 use solana_transaction::versioned::sanitized::SanitizedVersionedTransaction;
-use solana_transaction_status::parse_ui_inner_instructions;
 use solana_transaction_error::{AddressLoaderError, TransactionError};
+use solana_transaction_status::parse_ui_inner_instructions;
 use solana_transaction_status_client_types::option_serializer::OptionSerializer;
 use solana_transaction_status_client_types::{
-    UiInnerInstructions, UiLoadedAddresses,
-    UiReturnDataEncoding, UiTransactionEncoding, UiTransactionError, UiTransactionReturnData,
-    UiTransactionTokenBalance,
+    UiInnerInstructions, UiLoadedAddresses, UiReturnDataEncoding, UiTransactionEncoding,
+    UiTransactionError, UiTransactionReturnData, UiTransactionTokenBalance,
 };
 use tokio::time::timeout;
 use tracing::Instrument;
@@ -117,7 +116,9 @@ pub async fn simulate_transaction(
 
     let requested_addresses: Vec<Pubkey> = match &config.accounts {
         Some(accounts_config) => {
-            let encoding = accounts_config.encoding.unwrap_or(UiAccountEncoding::Base64);
+            let encoding = accounts_config
+                .encoding
+                .unwrap_or(UiAccountEncoding::Base64);
             if matches!(
                 encoding,
                 UiAccountEncoding::Binary | UiAccountEncoding::Base58
@@ -167,7 +168,10 @@ pub async fn simulate_transaction(
         // v1 resolves addresses inline rather than through lookup tables.
         VersionedMessage::Legacy(_) | VersionedMessage::V1(_) => Vec::new(),
     };
-    let table_keys: Vec<Pubkey> = address_table_lookups.iter().map(|l| l.account_key).collect();
+    let table_keys: Vec<Pubkey> = address_table_lookups
+        .iter()
+        .map(|l| l.account_key)
+        .collect();
     let tables = fetch_lookup_tables(state, slot, &table_keys).await?;
     let address_loader = SimulationAddressLoader::new(tables);
 
@@ -663,16 +667,13 @@ fn map_result(
             let inner_instructions = config
                 .inner_instructions
                 .then(|| {
-                    details
-                        .inner_instructions
-                        .as_ref()
-                        .map(|list| {
-                            map_inner_instructions(
-                                list,
-                                inner_instructions_encoding,
-                                &sanitized_tx.message().account_keys(),
-                            )
-                        })
+                    details.inner_instructions.as_ref().map(|list| {
+                        map_inner_instructions(
+                            list,
+                            inner_instructions_encoding,
+                            &sanitized_tx.message().account_keys(),
+                        )
+                    })
                 })
                 .flatten();
             let accounts = if err.is_some() {
@@ -1304,7 +1305,10 @@ mod tests {
     #[test]
     fn v1_with_thirteen_signers_is_rejected() {
         let keys = (0..13).map(|_| Pubkey::new_unique()).collect();
-        assert_eq!(sanitize(v1_tx(13, keys)).err(), Some(TransactionError::SanitizeFailure));
+        assert_eq!(
+            sanitize(v1_tx(13, keys)).err(),
+            Some(TransactionError::SanitizeFailure)
+        );
     }
 
     #[test]
@@ -1320,8 +1324,14 @@ mod tests {
     fn v1_lock_limit_follows_the_feature_gate() {
         let mut features = FeatureSet::default();
         let v1 = solana_transaction::versioned::TransactionVersion::Number(1);
-        assert_eq!(account_lock_limits(&features).for_version(v1.clone()), Ok(64));
-        features.activate(&agave_feature_set::increase_tx_v1_account_lock_limit::id(), 0);
+        assert_eq!(
+            account_lock_limits(&features).for_version(v1.clone()),
+            Ok(64)
+        );
+        features.activate(
+            &agave_feature_set::increase_tx_v1_account_lock_limit::id(),
+            0,
+        );
         assert_eq!(account_lock_limits(&features).for_version(v1), Ok(96));
     }
 

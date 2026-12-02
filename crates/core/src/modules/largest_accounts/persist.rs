@@ -1,8 +1,8 @@
 //! Write path for the largest_accounts table: record upserts, stale/cleared
 //! deletes, and the config-driven tracker construction.
 
-use super::{MintRecord, encode_record};
 use super::tracker::{BlockOutcome, LargestAccountsTracker, PendingLargestAccount};
+use super::{MintRecord, encode_record};
 use crate::IndexConfig;
 use crate::metrics;
 use crate::modules::non_circulating::NonCirculatingTracker;
@@ -14,10 +14,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 use tokio::time::timeout;
 
-pub async fn persist_records(
-    db: &DatabaseConnection,
-    records: &[MintRecord],
-) -> Result<(), DbErr> {
+pub async fn persist_records(db: &DatabaseConnection, records: &[MintRecord]) -> Result<(), DbErr> {
     if records.is_empty() {
         return Ok(());
     }

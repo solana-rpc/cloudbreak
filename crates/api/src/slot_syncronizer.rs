@@ -142,7 +142,12 @@ async fn run(
 
 fn confirmed_advance(data: &RwLock<SlotSyncronizerData>, row: &SlotRow) -> bool {
     row.commitment == COMMITMENT_CONFIRMED
-        && row.slot as u64 > data.read().expect("Failed to lock slot data").confirmed_slot.slot
+        && row.slot as u64
+            > data
+                .read()
+                .expect("Failed to lock slot data")
+                .confirmed_slot
+                .slot
 }
 
 /// Applies one row. Slots never move backwards. A confirmed advance publishes the anchor.

@@ -8,5 +8,5 @@ use sea_orm_migration::prelude::*;
 
 #[async_std::main]
 async fn main() {
-    cli::run_cli_with_connection(migration::Migrator, |options| connect_database(options)).await;
+    cli::run_cli_with_connection(migration::Migrator, connect_database).await;
 }

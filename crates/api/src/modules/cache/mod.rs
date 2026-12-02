@@ -802,7 +802,7 @@ impl GpaCache {
         self.update_size_metrics();
     }
 
-    /// it will delete the oldes queries until reach the `bytes_to_free` target.
+    /// it will delete the oldest queries until reach the `bytes_to_free` target.
     /// Returns the number of bytes freed.
     ///
     /// It will only cleanup if space is needed for the new query.

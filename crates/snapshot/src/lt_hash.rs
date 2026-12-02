@@ -3,8 +3,12 @@
  * Copyright 2025-2026 Triton One Limited. All rights reserved.
  */
 
-use anyhow::{Context, Result};
+// Diagnostic output for `cloudbreak snapshot-diff`.
+#![allow(clippy::print_stdout, clippy::print_stderr)]
+
 use agave_fs::FileInfo;
+use anyhow::{Context, Result};
+use cloudbreak_core::AccountSelectorConfig;
 use solana_accounts_db::accounts_file::AccountsFile;
 use solana_lattice_hash::lt_hash::LtHash;
 use solana_pubkey::Pubkey;
@@ -13,7 +17,6 @@ use std::{
     ops::ControlFlow,
     path::Path,
 };
-use cloudbreak_core::AccountSelectorConfig;
 
 use crate::sidecar::AccountFileData;
 
@@ -62,14 +65,13 @@ fn for_each_deduplicated_snapshot_account(
             );
         }
 
-        let accounts_file = AccountsFile::open_append_vec(
-            FileInfo::new_from_path(&file_data.path).map_err(|e| {
+        let accounts_file =
+            AccountsFile::open_append_vec(FileInfo::new_from_path(&file_data.path).map_err(
+                |e| anyhow::anyhow!("Failed to open account file {:?}: {:?}", file_data.path, e),
+            )?)
+            .map_err(|e| {
                 anyhow::anyhow!("Failed to open account file {:?}: {:?}", file_data.path, e)
-            })?,
-        )
-        .map_err(|e| {
-            anyhow::anyhow!("Failed to open account file {:?}: {:?}", file_data.path, e)
-        })?;
+            })?;
 
         let mut offsets = Vec::new();
         accounts_file
@@ -110,14 +112,13 @@ fn for_each_deduplicated_snapshot_account(
             );
         }
 
-        let accounts_file = AccountsFile::open_append_vec(
-            FileInfo::new_from_path(&file_data.path).map_err(|e| {
+        let accounts_file =
+            AccountsFile::open_append_vec(FileInfo::new_from_path(&file_data.path).map_err(
+                |e| anyhow::anyhow!("Failed to open account file {:?}: {:?}", file_data.path, e),
+            )?)
+            .map_err(|e| {
                 anyhow::anyhow!("Failed to open account file {:?}: {:?}", file_data.path, e)
-            })?,
-        )
-        .map_err(|e| {
-            anyhow::anyhow!("Failed to open account file {:?}: {:?}", file_data.path, e)
-        })?;
+            })?;
 
         let mut offsets = Vec::new();
         accounts_file
@@ -215,14 +216,13 @@ pub fn compute_snapshot_lt_hash_filtered_single_pass(
             );
         }
 
-        let accounts_file = AccountsFile::open_append_vec(
-            FileInfo::new_from_path(&file_data.path).map_err(|e| {
+        let accounts_file =
+            AccountsFile::open_append_vec(FileInfo::new_from_path(&file_data.path).map_err(
+                |e| anyhow::anyhow!("Failed to open account file {:?}: {:?}", file_data.path, e),
+            )?)
+            .map_err(|e| {
                 anyhow::anyhow!("Failed to open account file {:?}: {:?}", file_data.path, e)
-            })?,
-        )
-        .map_err(|e| {
-            anyhow::anyhow!("Failed to open account file {:?}: {:?}", file_data.path, e)
-        })?;
+            })?;
 
         let mut offsets = Vec::new();
         accounts_file
@@ -281,7 +281,7 @@ pub fn extract_lt_hash_from_snapshot_metadata(metadata_path: &Path) -> Result<Lt
 
     let lt_hash_bytes = &file_bytes[file_bytes.len() - 2048..];
     let mut lt_hash_array = [0u16; 1024];
-    for (i, chunk) in lt_hash_bytes.chunks_exact(2).enumerate() {
+    for (i, chunk) in lt_hash_bytes.as_chunks::<2>().0.iter().enumerate() {
         lt_hash_array[i] = u16::from_le_bytes([chunk[0], chunk[1]]);
     }
     Ok(LtHash(lt_hash_array))

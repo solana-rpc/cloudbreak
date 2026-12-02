@@ -3,14 +3,14 @@
  * Copyright 2025-2026 Triton One Limited. All rights reserved.
  */
 
-use futures::future;
-use sea_orm::ConnectOptions;
-use std::sync::Arc;
-use std::time::Duration;
 use cloudbreak_core::modules::mint_cache::MintCache;
 use cloudbreak_core::modules::processed::ProcessedAccounts;
 use cloudbreak_core::utils::secret::connect_database;
 use cloudbreak_core::{ApiConfig, EnvironmentInfo, TryLoadConfig};
+use futures::future;
+use sea_orm::ConnectOptions;
+use std::sync::Arc;
+use std::time::Duration;
 
 use crate::{
     http::{CloudbreakRpcState, HeaderKeys},
@@ -25,12 +25,12 @@ use tracing::info;
 
 pub mod db_query;
 pub mod error;
+mod grpc_feed;
 mod http;
 pub mod methods;
 pub mod metrics;
 mod modules;
 pub mod query_tracker_client;
-mod grpc_feed;
 mod slot_syncronizer;
 mod utils;
 
@@ -59,7 +59,9 @@ pub async fn run(config: &str) -> cloudbreak_core::Result<()> {
 
     let database = connect_database(database_connect_options)
         .await
-        .map_err(|err| anyhow::anyhow!("failed to create index listener database connection: {err}"))?;
+        .map_err(|err| {
+            anyhow::anyhow!("failed to create index listener database connection: {err}")
+        })?;
 
     let query_tracker_client: Option<QueryTrackerClient> = match &config.query_tracker_client {
         Some(qt_config) => {

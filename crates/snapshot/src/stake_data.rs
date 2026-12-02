@@ -2,9 +2,7 @@ use std::collections::HashMap;
 
 use solana_pubkey::Pubkey;
 
-use crate::accountsdb_helpers::{
-    DeserializableVersionedBank, DeserializableVersionedEpochStakes,
-};
+use crate::accountsdb_helpers::{DeserializableVersionedBank, DeserializableVersionedEpochStakes};
 
 /// Per-snapshot stake data extracted from `DeserializableVersionedBank`.
 /// This is what Agave's `getVoteAccounts` uses for the two non-account-derived

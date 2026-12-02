@@ -203,7 +203,7 @@ Two known, non-bug divergence classes when comparing against an Agave validator:
 - **`AlreadyProcessed` on the Agave side.** Clients typically submit the transaction a second
   after simulating it, so by replay time it has landed and Agave's signature status cache
   rejects it. Cloudbreak has no status cache and re-executes. Only affects requests that do
-  *not* set `replaceRecentBlockhash: true` (replacing the blockhash changes the status-cache key).
+  _not_ set `replaceRecentBlockhash: true` (replacing the blockhash changes the status-cache key).
 - **`BlockhashNotFound` on one side only** when a request's original blockhash expires mid-run.
 
 ##### VictoriaLogs tips
@@ -267,7 +267,7 @@ When present, enables per-account database inspection on mismatches. After slot 
 
 The output uses the `bench_db_check` tracing target at `INFO` level. Example:
 
-```
+```text
  INFO bench_db_check: 🔍 3 differing accounts | response slots: Cloudbreak = 312456789 | Agave = 312456787 | db confirmed: 312456790 | db finalized: 312456750
  INFO bench_db_check:   5Kd3NBUq...abc | mismatched data | db slot: 312456789 (0 slots behind) | lamports: 58320881436
  INFO bench_db_check:     └─ no missed txs | latest tx slot: 312456789 (0 slots behind)
@@ -278,11 +278,13 @@ The output uses the `bench_db_check` tracing target at `INFO` level. Example:
 ```
 
 The first line shows the DB's confirmed and finalized slot from the `slots` table. Each account line shows:
+
 - The account pubkey
 - The diff kind: `mismatched data` (both endpoints returned the account but data differs), `only in <name>` (account only present in one endpoint's response)
 - The DB slot (from the latest row across both `accounts` and `snapshot_accounts` tables), how far behind the response context it is, and the account lamports. If the account is not in the DB, it shows `not in db`
 
 The `└─` sub-line (when `get_last_signature = true`) shows:
+
 - The number of missed transactions (on-chain tx slots newer than the DB slot for that account)
 - The latest tx slot seen via `getSignaturesForAddress` and how far behind the response context it is. If no signatures are found, it shows `no txs found via RPC`. If there are no missed transactions, the account data may have been changed via a CPI or program invocation that doesn't produce a direct signature for that address.
 
@@ -308,12 +310,13 @@ The retry's latency goes into the same buckets as the original, so when `retry_a
 
 **Log format with retry:**
 
-```
+```text
 INFO  bench_compare: ✅ rescued 9xQeWvG8...Fin [base64] [finalized] Cloudbreak (0.10KB 207ms) | Agave (0.12KB 232ms) (slot diff: 0) 🔁 retry(200 ms after start, 198ms+228ms, +12 slots)
 INFO  bench_compare: ❌ retry-also-failed 9xQeWvG8...Fin [base64] [finalized] Cloudbreak (0.10KB 207ms) | Agave (0.12KB 232ms) (slot diff: 0) 🔁 retry(200 ms after start, 198ms+228ms, +12 slots)
 ```
 
 The `🔁 retry(...)` annotation reports:
+
 1. How many ms after the original's send time the retry was actually fired (the `200 ms` here matches `retry_after_ms`; for on-mismatch retries it's the original's end-to-end latency).
 2. The retry's rpc1 and rpc2 round-trip times.
 3. **The slot delta between the original and the retry on rpc1** (the endpoint under test) — this is the key signal for the "temporal inconsistency over time" study.
@@ -358,7 +361,7 @@ Because the prefix differs, mismatches and rescues never collide. Toggle this in
 
 #### `save_compensation_iterations` — full slot-compensation history per file
 
-By default a saved file shows the **final** rpc1+rpc2 pair that slot compensation settled on (under `original.responses` / `retry.responses`). When the picked pair already matches the source-of-truth via slot compensation, you're seeing the *result* of the algorithm, not the input — which can hide whether the actual disagreement is a transient (one of the endpoints catching up) or a stable, same-slot divergence.
+By default a saved file shows the **final** rpc1+rpc2 pair that slot compensation settled on (under `original.responses` / `retry.responses`). When the picked pair already matches the source-of-truth via slot compensation, you're seeing the _result_ of the algorithm, not the input — which can hide whether the actual disagreement is a transient (one of the endpoints catching up) or a stable, same-slot divergence.
 
 Set `comparison.save_compensation_iterations = true` to record **every individual `rpc1+rpc2` send** that happened during the original (and, if applicable, the retry) comparison pass. The schema is additive — each block gains a new sibling field next to `responses` / `slots` / `durations_ms` / `sizes`:
 
@@ -413,7 +416,7 @@ Notes:
 
 #### `save_db_probe_iterations` — direct DB cross-check per iteration (getBalance only)
 
-When you're triaging a `getBalance` mismatch, the `iterations[]` array alone tells you what each RPC *returned* — it doesn't tell you whether Cloudbreak's *database* actually has the row at the slot the RPC claimed. To close that gap, set `comparison.save_db_probe_iterations = true`.
+When you're triaging a `getBalance` mismatch, the `iterations[]` array alone tells you what each RPC _returned_ — it doesn't tell you whether Cloudbreak's _database_ actually has the row at the slot the RPC claimed. To close that gap, set `comparison.save_db_probe_iterations = true`.
 
 For every iteration captured under `iterations[]`, a third arm gets added to the `tokio::join!` that fires rpc1 and rpc2: a SQL probe against `[db_check].db_url` that reads the `slots` table and the top-20 newest `(slot, lamports)` rows for the queried pubkey from both `accounts` and `snapshot_accounts`. Each iteration entry then gains a `db_probe: {...}` field:
 
@@ -476,7 +479,7 @@ Two responsibilities:
 | `min_request_account_count` | _(req)_  | Minimum number of accounts in the response                                                                                                                                                                           |
 | `sample_every_secs`         | _(none)_ | If set (and > 0), emits one full `(request, response1, response2)` tuple via the `bench_sample` tracing target at most once every N seconds across all concurrent tasks. Only fires when `[comparison]` is enabled. Omit or set to `0` to disable. |
 | `log_matches`               | `false`  | Allow `bench_compare::match` events — ✅ both endpoints matched on the first try (no retry needed)                                                                                                                  |
-| `log_mismatches`            | `false`  | Allow `bench_compare::mismatch` events — ❌ post-compensation mismatch (covers plain mismatches *and* `retry-also-failed`)                                                                                          |
+| `log_mismatches`            | `false`  | Allow `bench_compare::mismatch` events — ❌ post-compensation mismatch (covers plain mismatches _and_ `retry-also-failed`)                                                                                          |
 | `log_rescues`               | `false`  | Allow `bench_compare::rescued` events — ✅ `[retry_in_place]` flipped the verdict                                                                                                                                   |
 | `log_no_context_mismatches` | `false`  | Allow `bench_compare::no_context_mismatch` events — ⚠️ mismatch where both responses lacked `result.context`                                                                                                       |
 | `log_compare_errors`        | `false`  | Allow `bench_compare::error` events — 💥 / 💥💥 one or both endpoints returned an error in the comparison                                                                                                            |
@@ -491,7 +494,7 @@ The flags are translated into `EnvFilter` directives at startup, **appended afte
 
 In short: **TOML can hide specific subtargets `RUST_LOG` wants to show; `RUST_LOG` can hide entire parent targets the TOML wants to show.** Both directions work.
 
-The targets that are *not* under `[print_config]` flags (`bench_sample`, `bench_source`, `bench_db_check`, and bare-target operational `error!` lines) are controlled entirely by `RUST_LOG`.
+The targets that are _not_ under `[print_config]` flags (`bench_sample`, `bench_source`, `bench_db_check`, and bare-target operational `error!` lines) are controlled entirely by `RUST_LOG`.
 
 ## Logging
 
@@ -541,7 +544,7 @@ RUST_LOG=info,bench_sample=off cargo run --bin integration_tests -- benchmark gp
 
 Each request to `rpc1` produces a log line (if it passes the `[print_config]` thresholds):
 
-```
+```text
 DEBUG bench_request: ⚡⚡⚡ cloudbreak [jsonParsed] 45.23KB | 320ms | 128 accounts slot:335418200
 ```
 
@@ -569,7 +572,7 @@ DEBUG bench_request: ⚡⚡⚡ cloudbreak [jsonParsed] 45.23KB | 320ms | 128 acc
 
 **Error responses** use the same `DEBUG` level as successes, with a different format:
 
-```
+```text
 DEBUG bench_request: 💥 cloudbreak TokenkegQ...5DA [jsonParsed] 320ms - {"code":-32600,"message":"Invalid request"}
 ```
 
@@ -577,17 +580,17 @@ DEBUG bench_request: 💥 cloudbreak TokenkegQ...5DA [jsonParsed] 320ms - {"code
 
 When comparison is enabled, each compared request produces a log line:
 
-```
+```text
 DEBUG bench_compare: ✅⚡⚡ TokenkegQ...5DA [jsonParsed] [finalized] cloudbreak (45.23KB 320ms) | reference (44.98KB 580ms) (slot diff: 0)
 ```
 
-```
+```text
 INFO  bench_compare: ❌🐢 TokenkegQ...5DA [base64] [processed] cloudbreak (120.50KB 890ms) | reference (120.50KB 410ms) 🔀 2 slots diff 🔄(3 retries)
 ```
 
 No-context mismatches (both responses lack context, so slot lag cannot be verified):
 
-```
+```text
 INFO  bench_compare: ⚠️⚡⚡⚡⚡ KLend2g3...jD [base64] [finalized] cloudbreak (630.06KB 725ms) | reference (630.06KB 15255ms) (no context — possible slot lag)
 ```
 
@@ -621,11 +624,11 @@ INFO  bench_compare: ⚠️⚡⚡⚡⚡ KLend2g3...jD [base64] [finalized] cloud
 
 **Error comparisons** use 💥: one endpoint errored → `WARN`; both errored (aligned invalid requests) → `DEBUG` like a match.
 
-```
+```text
 WARN  bench_compare: 💥 TokenkegQ...5DA [jsonParsed] [finalized] 💥 cloudbreak (320ms) | reference (44.98KB 580ms)
 ```
 
-```
+```text
 DEBUG bench_compare: 💥💥 TokenkegQ...5DA [jsonParsed] [finalized] 💥 cloudbreak (320ms) | 💥 reference (580ms)
 ```
 
@@ -635,7 +638,7 @@ DEBUG bench_compare: 💥💥 TokenkegQ...5DA [jsonParsed] [finalized] 💥 clou
 
 When using VictoriaLogs, the background fetcher logs each refresh:
 
-```
+```text
 INFO  bench_source: Refreshed 847 requests from VictoriaLogs
 ERROR bench_source: Failed to refresh requests: connection refused
 ```
@@ -644,7 +647,7 @@ ERROR bench_source: Failed to refresh requests: connection refused
 
 When `[print_config].sample_every_secs` is set, the benchmark periodically prints one full request and both response payloads so you can spot-check what's actually being compared. The dump is throttled atomically across all concurrent request tasks, so you get exactly one sample per window regardless of RPS or `max_in_flight`.
 
-```
+```text
 INFO  bench_sample: 📋 SAMPLE ✅
 --- request ---
 {
@@ -670,7 +673,7 @@ At the end of a run, a summary is printed to stdout. It has three sections:
 
 ### 1. Overview
 
-```
+```text
 ==========================================================================================
 BENCHMARK SUMMARY
 ==========================================================================================
@@ -695,7 +698,7 @@ The **Recovered by retry** line is only printed when `[retry_in_place]` is enabl
 
 When two endpoints are configured, the table shows both side by side for the same `(size, encoding)` category, with a **P50 diff** column showing how rpc1 compares to rpc2 (negative = rpc1 is faster). Each endpoint shows its own request count (`N`), since rpc2 only receives a fraction of requests based on the `ratio` setting.
 
-```
+```text
                                  -- cloudbreak                                -- reference
 Size            Encoding               N      Avg      P50      P90      P99         N      Avg      P50      P90      P99  P50 diff
 --------------------------------------------------------------------------------------------------------------------------------------------
@@ -718,7 +721,7 @@ Rows are grouped by encoding and sorted by size category. If a category only has
 
 ### 3. Slot comparison (only with `[comparison]`)
 
-```
+```text
 Comparisons: 1423 matches, 5 mismatches, 7 no-context mismatches (possible slot lag)
 Context slot: 1380/1435 compared requests have context (96.2%)
 

@@ -32,7 +32,9 @@ pub trait TryLoadConfig: Sized + DeserializeOwned {
 
         // The toml error's Display quotes the bad line, which can hold a password.
         from_str(&config).map_err(|err| {
-            let line = err.span().map_or(0, |span| config[..span.start].matches('\n').count() + 1);
+            let line = err
+                .span()
+                .map_or(0, |span| config[..span.start].matches('\n').count() + 1);
             anyhow::anyhow!("invalid config {path} at line {line}: {}", err.message())
         })
     }
@@ -475,7 +477,10 @@ pub struct SupplyConfig {
     pub enabled: bool,
     /// Accounts kept resident in the hot-accounts map, about 65 bytes each.
     /// Stake accounts live in the non-circulating stake map instead.
-    #[serde(rename = "hot-accounts", default = "SupplyConfig::default_hot_accounts")]
+    #[serde(
+        rename = "hot-accounts",
+        default = "SupplyConfig::default_hot_accounts"
+    )]
     pub hot_accounts: usize,
 }
 
@@ -1002,7 +1007,9 @@ impl MintCacheConfig {
             "mint-cache requires the [snapshot] section"
         );
         anyhow::ensure!(
-            config.programs.is_program_selected(&LEGACY_TOKEN_PROGRAM_ID)
+            config
+                .programs
+                .is_program_selected(&LEGACY_TOKEN_PROGRAM_ID)
                 && config.programs.is_program_selected(&TOKEN_2022_PROGRAM_ID),
             "mint-cache requires both token programs in the [programs] filter"
         );
@@ -2013,7 +2020,10 @@ url = "postgres://localhost/cloudbreak"
             ))
             .unwrap();
             let err = check(&config, section).unwrap_err().to_string();
-            assert!(err.contains("slot-syncronizer") && err.contains(section), "{err}");
+            assert!(
+                err.contains("slot-syncronizer") && err.contains(section),
+                "{err}"
+            );
         }
     }
 
@@ -2021,8 +2031,7 @@ url = "postgres://localhost/cloudbreak"
     fn grpc_consumers_require_grpc() {
         for section in ["processed-accounts", "mint-cache"] {
             for grpc in ["", "[grpc]\nenabled = false\nendpoint = \"http://grpc\"\n"] {
-                let config =
-                    api_config(&format!("{grpc}\n[{section}]\nenabled = true\n")).unwrap();
+                let config = api_config(&format!("{grpc}\n[{section}]\nenabled = true\n")).unwrap();
                 let err = check(&config, section).unwrap_err().to_string();
                 assert!(err.contains("[grpc]") && err.contains(section), "{err}");
             }
@@ -2038,7 +2047,10 @@ url = "postgres://localhost/cloudbreak"
         assert!(config.grpc_enabled());
         let grpc = config.grpc.as_ref().unwrap();
         assert_eq!(grpc.endpoint, "http://grpc");
-        assert_eq!(grpc.x_token.as_ref().map(|t| t.expose().as_str()), Some("t"));
+        assert_eq!(
+            grpc.x_token.as_ref().map(|t| t.expose().as_str()),
+            Some("t")
+        );
         let indexer = grpc.to_grpc_config();
         assert_eq!((indexer.timeout, indexer.max_grpc_errors), (60, 1));
         assert_eq!(indexer.reconnect_give_up, Duration::from_secs(600));

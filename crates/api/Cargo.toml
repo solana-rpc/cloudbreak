@@ -1,6 +1,7 @@
 [package]
 name = "cloudbreak-api"
 version = "0.1.0"
+publish = false
 edition = "2024"
 license.workspace = true
 repository.workspace = true
@@ -16,83 +17,73 @@ authors = [
 ]
 
 [dependencies]
-rustls = { workspace = true }
-cloudbreak-core = { workspace = true }
-yellowstone-grpc-proto = { workspace = true }
-serde = { workspace = true }
-sea-orm = { workspace = true }
-clap = { workspace = true }
-tokio = { workspace = true }
-async-trait = { workspace = true }
-tracing = { workspace = true }
-tracing-subscriber = { workspace = true }
-humantime = { workspace = true }
-tower = { workspace = true, features = ["timeout"] }
-solana-pubkey = { workspace = true }
-cloudbreak-entity = { workspace = true }
-serde_json = { workspace = true }
-solana-rpc-client-api = { workspace = true }
-solana-vote-interface = { workspace = true }
-solana-account-decoder-client-types = { workspace = true }
-solana-account-decoder = { workspace = true }
-solana-account = { workspace = true }
-rust_decimal = { workspace = true }
-thiserror = { workspace = true }
-prometheus = { workspace = true }
-pin-project = { workspace = true }
-lazy_static = { workspace = true }
 anyhow = { workspace = true }
+async-stream = { workspace = true }
+base64 = { workspace = true }
+bs58 = { workspace = true }
+bytes = { workspace = true }
+cloudbreak-core = { workspace = true }
+cloudbreak-entity = { workspace = true }
+futures = { workspace = true }
+hex = { workspace = true }
+http-body-util = { workspace = true }
+humantime = { workspace = true }
 hyper = { workspace = true }
 hyper-util = { workspace = true }
-http-body-util = { workspace = true }
-hex = { workspace = true }
-bs58 = { workspace = true }
-solana-commitment-config = { workspace = true }
-spl-token-2022 = { workspace = true, features = ["no-entrypoint"] }
-spl-token-2022-interface = { workspace = true }
-spl-token-interface = { workspace = true }
-futures = { workspace = true }
-async-stream = { workspace = true }
-tokio-stream = { workspace = true }
-bytes = { workspace = true }
 opentelemetry = { workspace = true }
-tracing-opentelemetry = { workspace = true }
-
-# rayon = "1.10.0"
-
-chrono = { workspace = true }
-base64 = { workspace = true }
-serde_yaml = { workspace = true }
+prometheus = { workspace = true }
 reqwest = { workspace = true, features = ["json"] }
+rust_decimal = { workspace = true }
+rustls = { workspace = true }
+sea-orm = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+solana-account = { workspace = true }
+solana-account-decoder = { workspace = true }
+solana-account-decoder-client-types = { workspace = true }
+solana-accounts-db = { workspace = true }
+solana-commitment-config = { workspace = true }
+solana-pubkey = { workspace = true }
+solana-rpc-client-api = { workspace = true }
+solana-vote-interface = { workspace = true }
+spl-token-2022 = { workspace = true, features = ["no-entrypoint"] }
+spl-token-interface = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+tracing-opentelemetry = { workspace = true }
+tracing-subscriber = { workspace = true }
 urlencoding = { workspace = true }
+yellowstone-grpc-proto = { workspace = true }
 
+agave-feature-set = { workspace = true }
+agave-precompiles = { workspace = true }
+agave-reserved-account-keys = { workspace = true }
+bincode = { workspace = true }
+solana-address-lookup-table-interface = { workspace = true }
+solana-builtins = { workspace = true }
+solana-clock = { workspace = true }
+solana-epoch-schedule = { workspace = true }
+solana-fee = { workspace = true }
+solana-hash = { workspace = true }
+solana-loader-v3-interface = { workspace = true }
+solana-message = { workspace = true }
+solana-nonce-account = { workspace = true }
+solana-packet = { workspace = true }
+solana-precompile-error = { workspace = true }
+solana-program-runtime = { workspace = true }
+solana-rent = { workspace = true }
+solana-runtime-transaction = { workspace = true }
+solana-sdk-ids = { workspace = true }
 # simulateTransaction execution engine (direct SVM API, 4.0.0 train).
 solana-svm = { workspace = true }
 solana-svm-callback = { workspace = true }
-agave-precompiles = { workspace = true }
-solana-program-runtime = { workspace = true }
-solana-syscalls = { workspace = true }
-solana-builtins = { workspace = true }
-agave-feature-set = { workspace = true }
-agave-reserved-account-keys = { workspace = true }
-solana-epoch-schedule = { workspace = true }
 solana-svm-transaction = { workspace = true }
-solana-runtime-transaction = { workspace = true }
-solana-accounts-db = { workspace = true }
-solana-fee = { workspace = true }
-solana-packet = { workspace = true }
+solana-syscalls = { workspace = true }
 solana-transaction = { workspace = true }
-solana-message = { workspace = true }
-solana-address-lookup-table-interface = { workspace = true }
-solana-loader-v3-interface = { workspace = true }
-solana-sdk-ids = { workspace = true }
-solana-clock = { workspace = true }
-solana-fee-structure = { workspace = true }
-solana-rent = { workspace = true }
 solana-transaction-error = { workspace = true }
-solana-precompile-error = { workspace = true }
-solana-hash = { workspace = true }
-solana-transaction-status-client-types = { workspace = true }
 solana-transaction-status = { workspace = true }
-solana-nonce-account = { workspace = true }
-bincode = { workspace = true }
+solana-transaction-status-client-types = { workspace = true }
+
+[lints]
+workspace = true

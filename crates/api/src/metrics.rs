@@ -23,36 +23,45 @@ use std::{
 use tracing::error;
 
 use crate::http::server::HttpHandlerResponse;
+use std::sync::LazyLock;
 
-lazy_static::lazy_static! {
-    static ref METRICS_REGISTRY: Registry = Registry::new();
+static METRICS_REGISTRY: LazyLock<Registry> = LazyLock::new(Registry::new);
 
-    pub static ref CLOUDBREAK_API_REQUESTS_TOTAL:IntCounterVec = IntCounterVec::new(
-        Opts::new("cloudbreak_api_requests_total", "Total number of Cloudbreak API calls, labelled by method and status"),
-        &["method", "status"]
-    ).unwrap();
+pub static CLOUDBREAK_API_REQUESTS_TOTAL: LazyLock<IntCounterVec> = LazyLock::new(|| {
+    IntCounterVec::new(
+        Opts::new(
+            "cloudbreak_api_requests_total",
+            "Total number of Cloudbreak API calls, labelled by method and status",
+        ),
+        &["method", "status"],
+    )
+    .unwrap()
+});
 
-    /// Total API RPC request latency in milliseconds
-    pub static ref CLOUDBREAK_API_REQUEST_DURATION_MS: HistogramVec = HistogramVec::new(
+/// Total API RPC request latency in milliseconds
+pub static CLOUDBREAK_API_REQUEST_DURATION_MS: LazyLock<HistogramVec> = LazyLock::new(|| {
+    HistogramVec::new(
         HistogramOpts::new(
             "cloudbreak_api_request_duration_ms",
-            "Total API request latency in milliseconds, labeled by method."
+            "Total API request latency in milliseconds, labeled by method.",
         )
         .buckets(vec![
-            0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 25.0, 50.0, 100.0, 150.0, 200.0, 300.0, 400.0, 500.0, 650.0, 800.0,
-            1000.0, 1500.0, 2000.0, 3000.0, 4000.0, 5000.0, 6000.0, 7000.0, 8000.0, 9000.0, 10000.0, 12000.0,
-            14000.0, 16000.0, 18000.0, 20000.0, 25000.0, 30000.0, 40000.0, 50000.0, 80000.0, 100000.0,
-            150000.0, 200000.0, 300000.0
+            0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 25.0, 50.0, 100.0, 150.0, 200.0, 300.0,
+            400.0, 500.0, 650.0, 800.0, 1000.0, 1500.0, 2000.0, 3000.0, 4000.0, 5000.0, 6000.0,
+            7000.0, 8000.0, 9000.0, 10000.0, 12000.0, 14000.0, 16000.0, 18000.0, 20000.0, 25000.0,
+            30000.0, 40000.0, 50000.0, 80000.0, 100000.0, 150000.0, 200000.0, 300000.0,
         ]),
         &["method", "bytes"],
     )
-    .unwrap();
+    .unwrap()
+});
 
-    /// Per-request GPA cache hit percentage (0-100), labelled by method and
-    /// response size bucket. Reports `0` when the cache is inactive or the
-    /// response has no accounts. Buckets are fine-grained near both ends so
-    /// fully-cached (100) and fully-fresh (0) requests stand out.
-    pub static ref CLOUDBREAK_API_CACHE_HIT_PERCENT: HistogramVec = HistogramVec::new(
+/// Per-request GPA cache hit percentage (0-100), labelled by method and
+/// response size bucket. Reports `0` when the cache is inactive or the
+/// response has no accounts. Buckets are fine-grained near both ends so
+/// fully-cached (100) and fully-fresh (0) requests stand out.
+pub static CLOUDBREAK_API_CACHE_HIT_PERCENT: LazyLock<HistogramVec> = LazyLock::new(|| {
+    HistogramVec::new(
         HistogramOpts::new(
             "cloudbreak_api_cache_hit_percent",
             "Per-request GPA cache hit percentage (0-100), labelled by method and response size bucket."
@@ -63,156 +72,210 @@ lazy_static::lazy_static! {
         ]),
         &["method", "bytes"],
     )
-    .unwrap();
+    .unwrap()
+});
 
-    /// Response bytes served, labelled by method and `kind`: `total` counts all
-    /// response bytes, `cached` counts the subset served from the GPA cache
-    /// (`0` for paths that don't use the cache). Effective cache utilization is
-    /// `kind="cached" / kind="total"` in Grafana.
-    pub static ref CLOUDBREAK_API_RESPONSE_BYTES_TOTAL: IntCounterVec = IntCounterVec::new(
+/// Response bytes served, labelled by method and `kind`: `total` counts all
+/// response bytes, `cached` counts the subset served from the GPA cache
+/// (`0` for paths that don't use the cache). Effective cache utilization is
+/// `kind="cached" / kind="total"` in Grafana.
+pub static CLOUDBREAK_API_RESPONSE_BYTES_TOTAL: LazyLock<IntCounterVec> = LazyLock::new(|| {
+    IntCounterVec::new(
         Opts::new(
             "cloudbreak_api_response_bytes_total",
-            "Response bytes served, labelled by method and kind (total/cached)."
+            "Response bytes served, labelled by method and kind (total/cached).",
         ),
         &["method", "kind"],
     )
-    .unwrap();
+    .unwrap()
+});
 
-    /// Count of requests by subscription ID
-    pub static ref CLOUDBREAK_API_REQUESTS_BY_SUBSCRIPTION_ID: IntCounterVec = IntCounterVec::new(
-        Opts::new(
-            "cloudbreak_api_requests_by_subscription_id",
-            "Total number of Cloudbreak API calls, labelled by subscription ID."
-        ),
-        &["subscription_id_key"],
-    )
-    .unwrap();
+/// Count of requests by subscription ID
+pub static CLOUDBREAK_API_REQUESTS_BY_SUBSCRIPTION_ID: LazyLock<IntCounterVec> =
+    LazyLock::new(|| {
+        IntCounterVec::new(
+            Opts::new(
+                "cloudbreak_api_requests_by_subscription_id",
+                "Total number of Cloudbreak API calls, labelled by subscription ID.",
+            ),
+            &["subscription_id_key"],
+        )
+        .unwrap()
+    });
 
-    /// Amount of data fetched by subscription ID in bytes
-    pub static ref CLOUDBREAK_API_DATA_FETCHED_BY_SUBSCRIPTION_ID: IntCounterVec = IntCounterVec::new(
-        Opts::new(
-            "cloudbreak_api_data_fetched_by_subscription_id",
-            "Amount of data fetched by subscription ID in bytes."
-        ),
-        &["subscription_id_key"]
-    )
-    .unwrap();
+/// Amount of data fetched by subscription ID in bytes
+pub static CLOUDBREAK_API_DATA_FETCHED_BY_SUBSCRIPTION_ID: LazyLock<IntCounterVec> =
+    LazyLock::new(|| {
+        IntCounterVec::new(
+            Opts::new(
+                "cloudbreak_api_data_fetched_by_subscription_id",
+                "Amount of data fetched by subscription ID in bytes.",
+            ),
+            &["subscription_id_key"],
+        )
+        .unwrap()
+    });
 
-    /// Cumulative request handling time by subscription ID, in microseconds.
-    pub static ref CLOUDBREAK_API_DURATION_US_BY_SUBSCRIPTION_ID: IntCounterVec = IntCounterVec::new(
+/// Cumulative request handling time by subscription ID, in microseconds.
+pub static CLOUDBREAK_API_DURATION_US_BY_SUBSCRIPTION_ID: LazyLock<IntCounterVec> = LazyLock::new(
+    || {
+        IntCounterVec::new(
         Opts::new(
             "cloudbreak_api_duration_us_by_subscription_id",
             "Cumulative request handling time by subscription ID in microseconds (divide by 1000 for milliseconds)."
         ),
         &["subscription_id_key"]
     )
-    .unwrap();
+    .unwrap()
+    },
+);
 
-    /// Current number of in-flight API requests by method
-    pub static ref CLOUDBREAK_API_INFLIGHT_REQUESTS: IntGaugeVec = IntGaugeVec::new(
-        Opts::new("cloudbreak_api_inflight_requests", "Current number of in-flight API requests"),
+/// Current number of in-flight API requests by method
+pub static CLOUDBREAK_API_INFLIGHT_REQUESTS: LazyLock<IntGaugeVec> = LazyLock::new(|| {
+    IntGaugeVec::new(
+        Opts::new(
+            "cloudbreak_api_inflight_requests",
+            "Current number of in-flight API requests",
+        ),
         &["method"],
     )
-    .unwrap();
+    .unwrap()
+});
 
-    pub static ref CLOUDBREAK_API_BATCH_REQUESTS: IntCounterVec = IntCounterVec::new(
-        Opts::new("cloudbreak_api_batch_requests_total", "Total number of batched requests by batch size"),
-        &["batch_size"]
-    ).unwrap();
+pub static CLOUDBREAK_API_BATCH_REQUESTS: LazyLock<IntCounterVec> = LazyLock::new(|| {
+    IntCounterVec::new(
+        Opts::new(
+            "cloudbreak_api_batch_requests_total",
+            "Total number of batched requests by batch size",
+        ),
+        &["batch_size"],
+    )
+    .unwrap()
+});
 
-    /// Database connection pool state, sampled at scrape time and labelled by
-    /// `origin`: `max` (configured ceiling), `idle` (connections idle and
-    /// immediately available), and `total` (established connections, i.e.
-    /// idle + in-use). In-use is `total - idle` and headroom before queries
-    /// start waiting is `max - (total - idle)`, both computable in Grafana.
-    pub static ref CLOUDBREAK_API_DB_POOL_CONNECTIONS: IntGaugeVec = IntGaugeVec::new(
-        Opts::new("cloudbreak_api_db_pool_connections", "Database connection pool state, labelled by origin (max/idle/total)"),
+/// Database connection pool state, sampled at scrape time and labelled by
+/// `origin`: `max` (configured ceiling), `idle` (connections idle and
+/// immediately available), and `total` (established connections, i.e.
+/// idle + in-use). In-use is `total - idle` and headroom before queries
+/// start waiting is `max - (total - idle)`, both computable in Grafana.
+pub static CLOUDBREAK_API_DB_POOL_CONNECTIONS: LazyLock<IntGaugeVec> = LazyLock::new(|| {
+    IntGaugeVec::new(
+        Opts::new(
+            "cloudbreak_api_db_pool_connections",
+            "Database connection pool state, labelled by origin (max/idle/total)",
+        ),
         &["origin"],
-    ).unwrap();
+    )
+    .unwrap()
+});
 
-    /// Current size of the GPA cache in bytes.
-    pub static ref CLOUDBREAK_GPA_CACHE_SIZE_BYTES: IntGauge = IntGauge::new(
+/// Current size of the GPA cache in bytes.
+pub static CLOUDBREAK_GPA_CACHE_SIZE_BYTES: LazyLock<IntGauge> = LazyLock::new(|| {
+    IntGauge::new(
         "cloudbreak_gpa_cache_size_bytes",
-        "Current size of the GPA cache in bytes"
-    ).unwrap();
+        "Current size of the GPA cache in bytes",
+    )
+    .unwrap()
+});
 
-    /// Configured maximum size of the GPA cache in bytes. Exposed so utilization
-    /// (`size / max`) can be computed at query time in Grafana.
-    pub static ref CLOUDBREAK_GPA_CACHE_MAX_BYTES: IntGauge = IntGauge::new(
+/// Configured maximum size of the GPA cache in bytes. Exposed so utilization
+/// (`size / max`) can be computed at query time in Grafana.
+pub static CLOUDBREAK_GPA_CACHE_MAX_BYTES: LazyLock<IntGauge> = LazyLock::new(|| {
+    IntGauge::new(
         "cloudbreak_gpa_cache_max_bytes",
-        "Configured maximum size of the GPA cache in bytes"
-    ).unwrap();
+        "Configured maximum size of the GPA cache in bytes",
+    )
+    .unwrap()
+});
 
-    /// Total number of GPA cache entries evicted by cleanup to make room for a
-    /// different query. Labelled by `used` ("used"/"unused") indicating whether
-    /// the evicted entry had ever served a cache hit. A high rate of `unused`
-    /// evictions indicates cache churn (e.g. `min-bytes-per-query` set too low).
-    pub static ref CLOUDBREAK_GPA_CACHE_EVICTIONS_TOTAL: IntCounterVec = IntCounterVec::new(
+/// Total number of GPA cache entries evicted by cleanup to make room for a
+/// different query. Labelled by `used` ("used"/"unused") indicating whether
+/// the evicted entry had ever served a cache hit. A high rate of `unused`
+/// evictions indicates cache churn (e.g. `min-bytes-per-query` set too low).
+pub static CLOUDBREAK_GPA_CACHE_EVICTIONS_TOTAL: LazyLock<IntCounterVec> = LazyLock::new(|| {
+    IntCounterVec::new(
         Opts::new(
             "cloudbreak_gpa_cache_evictions_total",
             "Total GPA cache entries evicted by cleanup, labelled by whether the entry was ever a cache hit"
         ),
         &["used"],
-    ).unwrap();
+    ).unwrap()
+});
 
-    /// Total number of bytes evicted from the GPA cache by cleanup. Same `used`
-    /// labelling as `CLOUDBREAK_GPA_CACHE_EVICTIONS_TOTAL`.
-    pub static ref CLOUDBREAK_GPA_CACHE_EVICTED_BYTES_TOTAL: IntCounterVec = IntCounterVec::new(
+/// Total number of bytes evicted from the GPA cache by cleanup. Same `used`
+/// labelling as `CLOUDBREAK_GPA_CACHE_EVICTIONS_TOTAL`.
+pub static CLOUDBREAK_GPA_CACHE_EVICTED_BYTES_TOTAL: LazyLock<IntCounterVec> = LazyLock::new(
+    || {
+        IntCounterVec::new(
         Opts::new(
             "cloudbreak_gpa_cache_evicted_bytes_total",
             "Total bytes evicted from the GPA cache by cleanup, labelled by whether the entry was ever a cache hit"
         ),
         &["used"],
-    ).unwrap();
+    ).unwrap()
+    },
+);
 
-    /// Processed commitment requests for the methods served from processed blocks,
-    /// labelled by `route` (`view` or `degraded`) and `reason` (`none` or the fallback reason).
-    pub static ref CLOUDBREAK_API_PROCESSED_REQUESTS_TOTAL: IntCounterVec = IntCounterVec::new(
+/// Processed commitment requests for the methods served from processed blocks,
+/// labelled by `route` (`view` or `degraded`) and `reason` (`none` or the fallback reason).
+pub static CLOUDBREAK_API_PROCESSED_REQUESTS_TOTAL: LazyLock<IntCounterVec> = LazyLock::new(|| {
+    IntCounterVec::new(
         Opts::new(
             "cloudbreak_api_processed_requests_total",
-            "Processed commitment requests, labelled by method, route and degrade reason"
+            "Processed commitment requests, labelled by method, route and degrade reason",
         ),
         &["method", "route", "reason"],
-    ).unwrap();
-    /// Queries accepted for caching that are queued on, or running on, the
-    /// blocking pool. Expected to sit near 0; a sustained value means insertion
-    /// is falling behind the requests producing it, which delays entries becoming
-    /// visible and therefore lowers the hit rate.
-    pub static ref CLOUDBREAK_GPA_CACHE_FINALIZE_INFLIGHT_JOBS: IntGauge = IntGauge::new(
+    )
+    .unwrap()
+});
+/// Queries accepted for caching that are queued on, or running on, the
+/// blocking pool. Expected to sit near 0; a sustained value means insertion
+/// is falling behind the requests producing it, which delays entries becoming
+/// visible and therefore lowers the hit rate.
+pub static CLOUDBREAK_GPA_CACHE_FINALIZE_INFLIGHT_JOBS: LazyLock<IntGauge> = LazyLock::new(|| {
+    IntGauge::new(
         "cloudbreak_gpa_cache_finalize_inflight_jobs",
         "GPA queries currently queued or running on the blocking pool waiting to be inserted into the cache"
-    ).unwrap();
+    ).unwrap()
+});
 
-    /// Payload bytes held by the in-flight finalize jobs above. This memory is
-    /// resident but not yet accounted in `cloudbreak_gpa_cache_size_bytes`, so it
-    /// is the amount by which that gauge under-reports the cache's real footprint.
-    pub static ref CLOUDBREAK_GPA_CACHE_FINALIZE_INFLIGHT_BYTES: IntGauge = IntGauge::new(
+/// Payload bytes held by the in-flight finalize jobs above. This memory is
+/// resident but not yet accounted in `cloudbreak_gpa_cache_size_bytes`, so it
+/// is the amount by which that gauge under-reports the cache's real footprint.
+pub static CLOUDBREAK_GPA_CACHE_FINALIZE_INFLIGHT_BYTES: LazyLock<IntGauge> = LazyLock::new(|| {
+    IntGauge::new(
         "cloudbreak_gpa_cache_finalize_inflight_bytes",
         "Payload bytes of GPA queries currently queued or running on the blocking pool waiting to be inserted into the cache"
-    ).unwrap();
+    ).unwrap()
+});
 
-    /// Queries that reached the finalize job but were not inserted, labelled by
-    /// `reason`: `stale_slot` (a newer version of the query was already cached by
-    /// the time the job ran) or `cleanup_failed` (could not free enough space).
-    /// A non-trivial `stale_slot` rate means finalize is running too far behind
-    /// the requests that produced it.
-    /// Responses big enough to cache that were not cached on purpose, by method, size bucket and reason.
-    pub static ref CLOUDBREAK_GPA_CACHE_SKIPPED_TOTAL: IntCounterVec = IntCounterVec::new(
+/// Queries that reached the finalize job but were not inserted, labelled by
+/// `reason`: `stale_slot` (a newer version of the query was already cached by
+/// the time the job ran) or `cleanup_failed` (could not free enough space).
+/// A non-trivial `stale_slot` rate means finalize is running too far behind
+/// the requests that produced it.
+/// Responses big enough to cache that were not cached on purpose, by method, size bucket and reason.
+pub static CLOUDBREAK_GPA_CACHE_SKIPPED_TOTAL: LazyLock<IntCounterVec> = LazyLock::new(|| {
+    IntCounterVec::new(
         Opts::new(
             "cloudbreak_gpa_cache_skipped_total",
             "GPA responses large enough to cache that were not cached, labelled by method, bytes and reason"
         ),
         &["method", "bytes", "reason"],
-    ).unwrap();
+    ).unwrap()
+});
 
-    pub static ref CLOUDBREAK_GPA_CACHE_FINALIZE_SKIPPED_TOTAL: IntCounterVec = IntCounterVec::new(
-        Opts::new(
-            "cloudbreak_gpa_cache_finalize_skipped_total",
-            "GPA queries dropped by the finalize job without being cached, labelled by reason"
-        ),
-        &["reason"],
-    ).unwrap();
-}
+pub static CLOUDBREAK_GPA_CACHE_FINALIZE_SKIPPED_TOTAL: LazyLock<IntCounterVec> =
+    LazyLock::new(|| {
+        IntCounterVec::new(
+            Opts::new(
+                "cloudbreak_gpa_cache_finalize_skipped_total",
+                "GPA queries dropped by the finalize job without being cached, labelled by reason",
+            ),
+            &["reason"],
+        )
+        .unwrap()
+    });
 
 /// Tracks a GPA cache insertion while it is queued on, or running on, the
 /// blocking pool. Follows the same guard pattern as [`InFlightRequestGuard`] so
@@ -391,7 +454,7 @@ impl GpaMetricsData {
 
     pub fn record_metrics(
         &self,
-        json_enconde_time: f64,
+        json_encode_time: f64,
         total_time: Duration,
         json_bytes: u64,
         cache_bytes: u64,
@@ -415,7 +478,7 @@ impl GpaMetricsData {
 
         CLOUDBREAK_API_REQUEST_DURATION_MS
             .with_label_values(&[format!("{label}_json").as_str(), bytes_bucket])
-            .observe(json_enconde_time);
+            .observe(json_encode_time);
 
         CLOUDBREAK_API_REQUEST_DURATION_MS
             .with_label_values(&[label.as_str(), bytes_bucket])

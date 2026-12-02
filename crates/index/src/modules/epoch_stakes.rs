@@ -90,9 +90,10 @@ pub fn spawn_epoch_stakes_recomputer(
             };
             // Both sysvars come from our own index. Without them we leave the rows the
             // snapshot wrote rather than replace them with a miscomputed set.
-            let (Some(epoch_schedule), Some(stake_history)) =
-                (read_epoch_schedule(&db).await, read_stake_history(&db).await)
-            else {
+            let (Some(epoch_schedule), Some(stake_history)) = (
+                read_epoch_schedule(&db).await,
+                read_stake_history(&db).await,
+            ) else {
                 continue;
             };
             // The finalized bank's epoch, as Agave's `Bank::epoch` computes it.
