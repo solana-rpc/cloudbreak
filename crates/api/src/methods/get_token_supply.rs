@@ -29,13 +29,15 @@ pub async fn get_token_supply(
         .parse()
         .map_err(|e| RpcError::PubkeyValidationError(format!("{e:?}")))?;
 
+    let mut conn: processed::Conn = None;
     let read = processed::read(state, commitment, "getTokenSupply")?;
 
-    let (latest_slot, block_time) = read.slot_and_block_time(state).await?;
+    let (latest_slot, block_time) = read.slot_and_block_time(state, Some(&mut conn)).await?;
 
     let sql_template = include_str!("../db/getAccountInfo.sql");
     let accounts = processed::read_accounts(
         state,
+        &mut conn,
         &read,
         std::slice::from_ref(&pubkey),
         sql_template,
