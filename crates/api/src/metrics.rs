@@ -229,6 +229,21 @@ lazy_static::lazy_static! {
         &["commitment", "stage"],
     ).unwrap();
 
+    /// Microseconds to acquire a gAI/gMA pool connection, by `pool` state at the start: `idle`
+    /// (a ping round trip to Postgres) or `empty` (a wait for a release).
+    pub static ref CLOUDBREAK_API_DB_ACQUIRE_US: HistogramVec = HistogramVec::new(
+        HistogramOpts::new(
+            "cloudbreak_api_db_acquire_us",
+            "Microseconds to acquire a Postgres pool connection, labelled by pool state at the start"
+        )
+        .buckets(vec![
+            10.0, 25.0, 50.0, 75.0, 100.0, 150.0, 200.0, 300.0, 500.0, 750.0, 1_000.0, 2_000.0,
+            5_000.0, 10_000.0, 50_000.0, 100_000.0, 500_000.0, 1_000_000.0, 5_000_000.0,
+            30_000_000.0,
+        ]),
+        &["pool"],
+    ).unwrap();
+
     /// Notify delays below zero: a clock step, or clock offset between the Postgres and API hosts.
     pub static ref CLOUDBREAK_API_SLOT_NOTIFY_NEGATIVE_DELAY_TOTAL: IntCounterVec = IntCounterVec::new(
         Opts::new(
@@ -338,6 +353,7 @@ pub fn setup_metrics(config: &ApiConfig) -> anyhow::Result<()> {
         register!(CLOUDBREAK_API_INFLIGHT_REQUESTS);
         register!(CLOUDBREAK_API_BATCH_REQUESTS);
         register!(CLOUDBREAK_API_DB_POOL_CONNECTIONS);
+        register!(CLOUDBREAK_API_DB_ACQUIRE_US);
         register!(CLOUDBREAK_GPA_CACHE_SIZE_BYTES);
         register!(CLOUDBREAK_GPA_CACHE_MAX_BYTES);
         register!(CLOUDBREAK_GPA_CACHE_EVICTIONS_TOTAL);

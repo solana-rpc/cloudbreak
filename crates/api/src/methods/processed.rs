@@ -36,6 +36,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Instant;
 
 use cloudbreak_core::modules::processed::{LiveAccount, ProcessedAccount, ProcessedBlocks};
 use rust_decimal::prelude::ToPrimitive;
@@ -97,6 +98,8 @@ async fn connection<'c>(
 ) -> Result<&'c mut PgConnection, RpcError> {
     if conn.is_none() {
         let pool = state.database.get_postgres_connection_pool();
+        let pool_state = if pool.num_idle() > 0 { "idle" } else { "empty" };
+        let started = Instant::now();
         let acquired = timeout(state.queries_timeout, pool.acquire())
             .instrument(tracing::info_span!("account_db_acquire"))
             .await
@@ -108,6 +111,9 @@ async fn connection<'c>(
                 tracing::error!("connection acquire error: {e}");
                 RpcError::InternalError
             })?;
+        metrics::CLOUDBREAK_API_DB_ACQUIRE_US
+            .with_label_values(&[pool_state])
+            .observe(started.elapsed().as_micros() as f64);
         *conn = Some(acquired);
     }
     let conn = conn.as_mut().expect("connection acquired above");
