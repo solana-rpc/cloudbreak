@@ -276,13 +276,6 @@ pub(crate) async fn read_accounts(
         .filter(|(_, from_blocks)| matches!(from_blocks, ProcessedAccount::Unknown))
         .map(|(key, _)| *key)
         .collect();
-    if read.blocks.is_some() {
-        let source = if unknown.is_empty() { "memory" } else { "postgres" };
-        metrics::CLOUDBREAK_API_PROCESSED_READS_TOTAL
-            .with_label_values(&[what, source])
-            .inc();
-    }
-
     let mut found = HashMap::with_capacity(unknown.len());
     if !unknown.is_empty() {
         let bound = read.sql_slot_bound(latest_slot);
@@ -296,12 +289,22 @@ pub(crate) async fn read_accounts(
     }
 
     let mut accounts = in_key_order(keys, &in_blocks, found);
-    if let Some(blocks) = &read.blocks
-        && with_mint
-    {
-        resolve_mints(state, conn, blocks, &mut accounts, &in_blocks).await?;
+    if let Some(blocks) = &read.blocks {
+        let mints_from_postgres = with_mint
+            && resolve_mints(state, conn, blocks, &mut accounts, &in_blocks).await?;
+        count_processed_read(what, with_mint, !unknown.is_empty() || mints_from_postgres);
     }
     Ok(accounts)
+}
+
+/// Counts a read with blocks. `with_mint` is jsonParsed for gAI and gMA, and always set for
+/// getTokenAccountBalance.
+fn count_processed_read(what: &str, with_mint: bool, from_postgres: bool) {
+    let encoding = if with_mint { "json_parsed" } else { "other" };
+    let source = if from_postgres { "postgres" } else { "memory" };
+    metrics::CLOUDBREAK_API_PROCESSED_READS_TOTAL
+        .with_label_values(&[what, encoding, source])
+        .inc();
 }
 
 /// Pairs each key with its account from the blocks, from Postgres, or `None`.
@@ -320,13 +323,15 @@ fn in_key_order(
         .collect()
 }
 
+/// Fills the mint data of token accounts from the blocks, or from Postgres at the anchor.
+/// Returns whether it read Postgres.
 async fn resolve_mints(
     state: &CloudbreakRpcState,
     conn: &mut Conn,
     blocks: &ProcessedBlocks,
     accounts: &mut [Option<Account>],
     in_blocks: &[ProcessedAccount<'_>],
-) -> Result<(), RpcError> {
+) -> Result<bool, RpcError> {
     let mut queried: Vec<(usize, Pubkey)> = Vec::new();
     for (index, (account, from_blocks)) in accounts.iter_mut().zip(in_blocks).enumerate() {
         let Some(account) = account else {
@@ -346,7 +351,7 @@ async fn resolve_mints(
         }
     }
     if queried.is_empty() {
-        return Ok(());
+        return Ok(false);
     }
 
     let mut mints: Vec<Pubkey> = queried.iter().map(|(_, mint)| *mint).collect();
@@ -372,7 +377,7 @@ async fn resolve_mints(
             account.mint_data = found.get(&mint).cloned();
         }
     }
-    Ok(())
+    Ok(true)
 }
 
 /// Runs `sql_template` on `conn` for `keys` bounded at `slot` under the API query timeout.

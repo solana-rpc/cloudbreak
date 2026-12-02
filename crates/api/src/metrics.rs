@@ -174,14 +174,14 @@ lazy_static::lazy_static! {
         ),
         &["method", "route", "reason"],
     ).unwrap();
-    /// Account reads served from processed blocks, by `method` and `source`: `memory` when
-    /// every key is in the blocks, `postgres` when at least one key reads Postgres.
+    /// Account reads served from processed blocks, by `method`, `encoding` (`json_parsed` when
+    /// mints are read) and `source`: `postgres` when an account or a mint reads Postgres.
     pub static ref CLOUDBREAK_API_PROCESSED_READS_TOTAL: IntCounterVec = IntCounterVec::new(
         Opts::new(
             "cloudbreak_api_processed_reads_total",
-            "Account reads served from processed blocks, labelled by method and source"
+            "Account reads served from processed blocks, labelled by method, encoding and source"
         ),
-        &["method", "source"],
+        &["method", "encoding", "source"],
     ).unwrap();
     /// Queries accepted for caching that are queued on, or running on, the
     /// blocking pool. Expected to sit near 0; a sustained value means insertion
