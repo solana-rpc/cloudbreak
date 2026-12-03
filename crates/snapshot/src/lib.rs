@@ -3,18 +3,8 @@
  * Copyright 2025-2026 Triton One Limited. All rights reserved.
  */
 
-use sea_orm::{ConnectOptions, Database, DatabaseConnection};
 use agave_fs::FileInfo;
-use solana_accounts_db::accounts_file::AccountsFile;
-use std::{
-    path::PathBuf,
-    sync::{Arc, Mutex},
-};
-use tokio::{sync::mpsc::Sender, task::JoinSet};
-use tokio::{task::JoinHandle, time::Instant};
-use yellowstone_grpc_proto::geyser::{
-    SubscribeUpdateAccount, SubscribeUpdateAccountInfo, SubscribeUpdateBlock,
-};
+use cloudbreak_core::utils::secret::connect_database;
 use cloudbreak_core::{
     Result, SnapshotConfig,
     modules::{
@@ -24,6 +14,17 @@ use cloudbreak_core::{
         non_circulating::NonCirculatingTracker,
         supply::{self, SupplyTracker},
     },
+};
+use sea_orm::DatabaseConnection;
+use solana_accounts_db::accounts_file::AccountsFile;
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
+use tokio::{sync::mpsc::Sender, task::JoinSet};
+use tokio::{task::JoinHandle, time::Instant};
+use yellowstone_grpc_proto::geyser::{
+    SubscribeUpdateAccount, SubscribeUpdateAccountInfo, SubscribeUpdateBlock,
 };
 
 use crate::{
@@ -61,7 +62,7 @@ pub async fn run(
 ) -> Result<()> {
     let start_time = Instant::now();
 
-    let database = Database::connect(ConnectOptions::from(config.database.clone())).await?;
+    let database = connect_database(config.database.clone()).await?;
 
     metrics::register_metrics(metrics_registry)?;
 
@@ -129,7 +130,9 @@ pub async fn run(
 
     // Membership flips first: GLA seeds its class sentinels from it, and every
     // supply commit reads its running sum.
-    non_circulating.finish_bootstrap_and_persist(&database).await;
+    non_circulating
+        .finish_bootstrap_and_persist(&database)
+        .await;
     largest_accounts
         .finish_bootstrap_and_persist(&database, &non_circulating)
         .await;
@@ -256,8 +259,6 @@ async fn process_downloaded_snapshot(
 
     for AccountFileData {
         path,
-        // 4.2's AccountsFile derives the storage length from file metadata.
-        size: _,
         slot: account_file_slot,
         write_version,
     } in solana_snapshot
@@ -559,8 +560,6 @@ pub async fn process_downloaded_snapshot_with_gap_filling(
 
     for AccountFileData {
         path,
-        // 4.2's AccountsFile derives the storage length from file metadata.
-        size: _,
         slot: account_file_slot,
         write_version,
     } in solana_snapshot
@@ -651,6 +650,8 @@ pub async fn process_downloaded_snapshot_with_gap_filling(
                     updated_account_count: accounts_for_slot_len as u64,
                     entries_count: 0,
                     entries: Vec::new(),
+                    // Repaired blocks have no bank, and nothing reads `bank_id`.
+                    bank_id: 0,
                 })
                 .await?;
 

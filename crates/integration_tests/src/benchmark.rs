@@ -116,8 +116,8 @@ pub async fn run(args: &BenchmarkArgs) -> Result<()> {
 
     // Spawner loop (runs for `duration` seconds)
     tokio::spawn(async move {
-        let mut deadline = (!start_on_first_request)
-            .then(|| Instant::now() + Duration::from_secs(duration_secs));
+        let mut deadline =
+            (!start_on_first_request).then(|| Instant::now() + Duration::from_secs(duration_secs));
         let mut idx: usize = 0;
         let mut pending: VecDeque<sources::BenchRequest> = VecDeque::new();
         let mut drained_initial = false;
@@ -134,7 +134,8 @@ pub async fn run(args: &BenchmarkArgs) -> Result<()> {
             let permit = semaphore.clone().try_acquire_owned();
 
             let request = if replay_once {
-                if pending.is_empty() && (!drained_initial || requests_rx.has_changed().unwrap_or(false))
+                if pending.is_empty()
+                    && (!drained_initial || requests_rx.has_changed().unwrap_or(false))
                 {
                     drained_initial = true;
                     pending.extend(requests_rx.borrow_and_update().iter().cloned());
@@ -261,7 +262,7 @@ pub struct BenchResult {
 /// no-context retry). Used identically for the original request and any
 /// retry-in-place re-run.
 struct ComparisonOutcome {
-    response_comparison: response_comparison::ReponseComparison,
+    response_comparison: response_comparison::ResponseComparison,
     compare_result: response_comparison::CompareResponsesResult,
     /// Total internal retries spent on slot compensation + no-context retry
     /// (for the per-request log line; orthogonal to retry-in-place).
@@ -317,7 +318,7 @@ async fn run_comparison(
         });
     }
 
-    let mut response_comparison = response_comparison::ReponseComparison {
+    let mut response_comparison = response_comparison::ResponseComparison {
         response1: json1,
         response2: json2,
         duration1,
@@ -371,7 +372,7 @@ async fn run_comparison(
             });
         }
 
-        response_comparison = response_comparison::ReponseComparison {
+        response_comparison = response_comparison::ResponseComparison {
             response1: ctx_json1,
             response2: ctx_json2,
             duration1: ctx_dur1,
@@ -442,7 +443,8 @@ async fn process_request(
 
     // Comparison-disabled path keeps the legacy one-sided behavior (just rpc1).
     let Some(comparison_config) = comparison_config else {
-        let (json, duration) = utils::send_rpc_request(client, rpc1, request, Some(bw_meter)).await?;
+        let (json, duration) =
+            utils::send_rpc_request(client, rpc1, request, Some(bw_meter)).await?;
         utils::print_request_result(request, duration, &json, rpc1, &encoding, print_config);
         if let Err(e) = results_tx.send(BenchResult {
             duration,

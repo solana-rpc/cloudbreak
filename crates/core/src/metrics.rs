@@ -11,210 +11,371 @@ use prometheus::{
     Counter, GaugeVec, Histogram, HistogramOpts, HistogramVec, IntCounter, IntCounterVec, IntGauge,
     IntGaugeVec, Opts,
 };
+use std::sync::LazyLock;
 
-lazy_static::lazy_static! {
-    /// Current number of live Tokio tasks, labelled by task type.
-    pub static ref CURRENT_TOKIO_TASKS: IntGaugeVec = IntGaugeVec::new(
-        Opts::new("cloudbreak_current_tokio_tasks", "Current number of Tokio tasks"),
+/// Current number of live Tokio tasks, labelled by task type.
+pub static CURRENT_TOKIO_TASKS: LazyLock<IntGaugeVec> = LazyLock::new(|| {
+    IntGaugeVec::new(
+        Opts::new(
+            "cloudbreak_current_tokio_tasks",
+            "Current number of Tokio tasks",
+        ),
         &["task_type"],
     )
-    .expect("Failed to create current tokio tasks gauge");
+    .expect("Failed to create current tokio tasks gauge")
+});
 
-    pub static ref GRPC_BUFFER_CHANNEL_SIZE_SENDER: IntGauge = IntGauge::new(
-        "cloudbreak_grpc_buffer_channel_size_sender", "Size of the GRPC buffer channel sender"
+pub static GRPC_BUFFER_CHANNEL_SIZE_SENDER: LazyLock<IntGauge> = LazyLock::new(|| {
+    IntGauge::new(
+        "cloudbreak_grpc_buffer_channel_size_sender",
+        "Size of the GRPC buffer channel sender",
     )
-    .expect("Failed to create GRPC buffer channel size sender gauge");
+    .expect("Failed to create GRPC buffer channel size sender gauge")
+});
 
-    pub static ref GRPC_TIMEOUT_ERRORS: Counter = Counter::new(
-        "cloudbreak_grpc_timeout_errors", "Number of GRPC timeout errors"
+pub static GRPC_TIMEOUT_ERRORS: LazyLock<Counter> = LazyLock::new(|| {
+    Counter::new(
+        "cloudbreak_grpc_timeout_errors",
+        "Number of GRPC timeout errors",
     )
-    .expect("Failed to create GRPC timeout errors counter");
+    .expect("Failed to create GRPC timeout errors counter")
+});
 
-    pub static ref GRPC_ERRORS: Counter = Counter::new(
-        "cloudbreak_grpc_errors", "Number of GRPC errors"
+pub static GRPC_ERRORS: LazyLock<Counter> = LazyLock::new(|| {
+    Counter::new("cloudbreak_grpc_errors", "Number of GRPC errors")
+        .expect("Failed to create GRPC errors counter")
+});
+
+pub static GRPC_TOTAL_UPDATES_RECEIVED: LazyLock<Counter> = LazyLock::new(|| {
+    Counter::new(
+        "cloudbreak_grpc_total_updates_received",
+        "Number of GRPC updates received",
     )
-    .expect("Failed to create GRPC errors counter");
+    .expect("Failed to create GRPC total updates received counter")
+});
 
-    pub static ref GRPC_TOTAL_UPDATES_RECEIVED: Counter = Counter::new(
-        "cloudbreak_grpc_total_updates_received", "Number of GRPC updates received"
+pub static LARGEST_ACCOUNTS_DB_ERRORS: LazyLock<Counter> = LazyLock::new(|| {
+    Counter::new(
+        "cloudbreak_largest_accounts_db_errors",
+        "Number of largest accounts DB write/prune errors",
     )
-    .expect("Failed to create GRPC total updates received counter");
+    .expect("Failed to create largest accounts DB errors counter")
+});
 
-    pub static ref LARGEST_ACCOUNTS_DB_ERRORS: Counter = Counter::new(
-        "cloudbreak_largest_accounts_db_errors", "Number of largest accounts DB write/prune errors"
+pub static LARGEST_ACCOUNTS_STALE_MINTS: LazyLock<IntGauge> = LazyLock::new(|| {
+    IntGauge::new(
+        "cloudbreak_largest_accounts_stale_mints",
+        "Number of tracked mints marked stale in the largest accounts tracker",
     )
-    .expect("Failed to create largest accounts DB errors counter");
+    .expect("Failed to create largest accounts stale mints gauge")
+});
 
-    pub static ref LARGEST_ACCOUNTS_STALE_MINTS: IntGauge = IntGauge::new(
-        "cloudbreak_largest_accounts_stale_mints", "Number of tracked mints marked stale in the largest accounts tracker"
-    )
-    .expect("Failed to create largest accounts stale mints gauge");
-
-    /// Hot-accounts cache population, labelled `pinned` (by a write failure)
-    /// and `hot` (unpinned).
-    pub static ref SUPPLY_CACHE_ENTRIES: IntGaugeVec = IntGaugeVec::new(
-        Opts::new("cloudbreak_supply_cache_entries", "Hot-accounts cache entries by kind"),
+/// Hot-accounts cache population, labelled `pinned` (by a write failure)
+/// and `hot` (unpinned).
+pub static SUPPLY_CACHE_ENTRIES: LazyLock<IntGaugeVec> = LazyLock::new(|| {
+    IntGaugeVec::new(
+        Opts::new(
+            "cloudbreak_supply_cache_entries",
+            "Hot-accounts cache entries by kind",
+        ),
         &["kind"],
     )
-    .expect("Failed to create supply cache entries gauge");
+    .expect("Failed to create supply cache entries gauge")
+});
 
-    /// Per-block cache hits (previous balance served from memory).
-    pub static ref SUPPLY_CACHE_HITS_TOTAL: IntCounter = IntCounter::new(
-        "cloudbreak_supply_cache_hits_total", "Hot-accounts cache hits"
+/// Per-block cache hits (previous balance served from memory).
+pub static SUPPLY_CACHE_HITS_TOTAL: LazyLock<IntCounter> = LazyLock::new(|| {
+    IntCounter::new(
+        "cloudbreak_supply_cache_hits_total",
+        "Hot-accounts cache hits",
     )
-    .expect("Failed to create supply cache hits counter");
+    .expect("Failed to create supply cache hits counter")
+});
 
-    /// Per-block cache misses (previous balance resolved by a DB read).
-    pub static ref SUPPLY_CACHE_MISSES_TOTAL: IntCounter = IntCounter::new(
-        "cloudbreak_supply_cache_misses_total", "Hot-accounts cache misses"
+/// Per-block cache misses (previous balance resolved by a DB read).
+pub static SUPPLY_CACHE_MISSES_TOTAL: LazyLock<IntCounter> = LazyLock::new(|| {
+    IntCounter::new(
+        "cloudbreak_supply_cache_misses_total",
+        "Hot-accounts cache misses",
     )
-    .expect("Failed to create supply cache misses counter");
+    .expect("Failed to create supply cache misses counter")
+});
 
-    /// Supply block path: `apply_block` entry (lock wait included) to the last
-    /// miss write-back, in microseconds.
-    pub static ref SUPPLY_BLOCK_MICROSECONDS: Histogram = Histogram::with_opts(
-        HistogramOpts::new("cloudbreak_supply_block_microseconds", "Per-block supply delta time in microseconds")
-            .buckets(vec![
-                100.0, 250.0, 500.0, 1_000.0, 2_500.0, 5_000.0, 10_000.0, 25_000.0, 50_000.0,
-                100_000.0, 250_000.0, 500_000.0, 1_000_000.0,
-            ]),
+/// Supply block path: `apply_block` entry (lock wait included) to the last
+/// miss write-back, in microseconds.
+pub static SUPPLY_BLOCK_MICROSECONDS: LazyLock<Histogram> = LazyLock::new(|| {
+    Histogram::with_opts(
+        HistogramOpts::new(
+            "cloudbreak_supply_block_microseconds",
+            "Per-block supply delta time in microseconds",
+        )
+        .buckets(vec![
+            100.0,
+            250.0,
+            500.0,
+            1_000.0,
+            2_500.0,
+            5_000.0,
+            10_000.0,
+            25_000.0,
+            50_000.0,
+            100_000.0,
+            250_000.0,
+            500_000.0,
+            1_000_000.0,
+        ]),
     )
-    .expect("Failed to create supply block histogram");
+    .expect("Failed to create supply block histogram")
+});
 
-    /// Supply phase one: the cache probes under the state mutex, in microseconds.
-    pub static ref SUPPLY_PROBE_MICROSECONDS: Histogram = Histogram::with_opts(
-        HistogramOpts::new("cloudbreak_supply_probe_microseconds", "Per-block supply cache probe time in microseconds")
-            .buckets(vec![10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1_000.0, 2_500.0, 5_000.0, 10_000.0]),
+/// Supply phase one: the cache probes under the state mutex, in microseconds.
+pub static SUPPLY_PROBE_MICROSECONDS: LazyLock<Histogram> = LazyLock::new(|| {
+    Histogram::with_opts(
+        HistogramOpts::new(
+            "cloudbreak_supply_probe_microseconds",
+            "Per-block supply cache probe time in microseconds",
+        )
+        .buckets(vec![
+            10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1_000.0, 2_500.0, 5_000.0, 10_000.0,
+        ]),
     )
-    .expect("Failed to create supply probe histogram");
+    .expect("Failed to create supply probe histogram")
+});
 
-    /// Supply DB queries in microseconds, labelled `prev_balances` (the miss
-    /// read), `persist_row` (the row upsert) and `startup_balances` (the resolve).
-    pub static ref SUPPLY_DB_MICROSECONDS: HistogramVec = HistogramVec::new(
-        HistogramOpts::new("cloudbreak_supply_db_microseconds", "Supply DB query time in microseconds")
-            .buckets(vec![
-                500.0, 1_000.0, 2_500.0, 5_000.0, 7_500.0, 10_000.0, 15_000.0, 20_000.0, 30_000.0,
-                50_000.0, 100_000.0, 250_000.0, 1_000_000.0,
-            ]),
+/// Supply DB queries in microseconds, labelled `prev_balances` (the miss
+/// read), `persist_row` (the row upsert) and `startup_balances` (the resolve).
+pub static SUPPLY_DB_MICROSECONDS: LazyLock<HistogramVec> = LazyLock::new(|| {
+    HistogramVec::new(
+        HistogramOpts::new(
+            "cloudbreak_supply_db_microseconds",
+            "Supply DB query time in microseconds",
+        )
+        .buckets(vec![
+            500.0,
+            1_000.0,
+            2_500.0,
+            5_000.0,
+            7_500.0,
+            10_000.0,
+            15_000.0,
+            20_000.0,
+            30_000.0,
+            50_000.0,
+            100_000.0,
+            250_000.0,
+            1_000_000.0,
+        ]),
         &["query"],
     )
-    .expect("Failed to create supply db histogram");
+    .expect("Failed to create supply db histogram")
+});
 
-    /// One hot-accounts cache sweep pass, in microseconds.
-    pub static ref SUPPLY_SWEEP_MICROSECONDS: Histogram = Histogram::with_opts(
-        HistogramOpts::new("cloudbreak_supply_sweep_microseconds", "Supply cache sweep time in microseconds")
-            .buckets(vec![
-                100.0, 500.0, 1_000.0, 5_000.0, 10_000.0, 50_000.0, 100_000.0, 250_000.0, 500_000.0,
-                1_000_000.0, 5_000_000.0,
-            ]),
+/// One hot-accounts cache sweep pass, in microseconds.
+pub static SUPPLY_SWEEP_MICROSECONDS: LazyLock<Histogram> = LazyLock::new(|| {
+    Histogram::with_opts(
+        HistogramOpts::new(
+            "cloudbreak_supply_sweep_microseconds",
+            "Supply cache sweep time in microseconds",
+        )
+        .buckets(vec![
+            100.0,
+            500.0,
+            1_000.0,
+            5_000.0,
+            10_000.0,
+            50_000.0,
+            100_000.0,
+            250_000.0,
+            500_000.0,
+            1_000_000.0,
+            5_000_000.0,
+        ]),
     )
-    .expect("Failed to create supply sweep histogram");
+    .expect("Failed to create supply sweep histogram")
+});
 
-    /// The per-block stake map apply plus the expiry pop, in microseconds.
-    pub static ref NON_CIRCULATING_BLOCK_MICROSECONDS: Histogram = Histogram::with_opts(
-        HistogramOpts::new("cloudbreak_non_circulating_block_microseconds", "Per-block non-circulating membership time in microseconds")
-            .buckets(vec![10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1_000.0, 2_500.0, 5_000.0, 10_000.0, 25_000.0]),
+/// The per-block stake map apply plus the expiry pop, in microseconds.
+pub static NON_CIRCULATING_BLOCK_MICROSECONDS: LazyLock<Histogram> = LazyLock::new(|| {
+    Histogram::with_opts(
+        HistogramOpts::new(
+            "cloudbreak_non_circulating_block_microseconds",
+            "Per-block non-circulating membership time in microseconds",
+        )
+        .buckets(vec![
+            10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1_000.0, 2_500.0, 5_000.0, 10_000.0, 25_000.0,
+        ]),
     )
-    .expect("Failed to create non-circulating block histogram");
+    .expect("Failed to create non-circulating block histogram")
+});
 
-    /// Current non-circulating member count.
-    pub static ref NON_CIRCULATING_MEMBERS: IntGauge = IntGauge::new(
-        "cloudbreak_non_circulating_members", "Non-circulating member count"
+/// Current non-circulating member count.
+pub static NON_CIRCULATING_MEMBERS: LazyLock<IntGauge> = LazyLock::new(|| {
+    IntGauge::new(
+        "cloudbreak_non_circulating_members",
+        "Non-circulating member count",
     )
-    .expect("Failed to create non-circulating members gauge");
+    .expect("Failed to create non-circulating members gauge")
+});
 
-    /// Membership changes, labelled `join` and `leave`.
-    pub static ref NON_CIRCULATING_CHANGES_TOTAL: IntCounterVec = IntCounterVec::new(
-        Opts::new("cloudbreak_non_circulating_changes_total", "Non-circulating membership changes by kind"),
+/// Membership changes, labelled `join` and `leave`.
+pub static NON_CIRCULATING_CHANGES_TOTAL: LazyLock<IntCounterVec> = LazyLock::new(|| {
+    IntCounterVec::new(
+        Opts::new(
+            "cloudbreak_non_circulating_changes_total",
+            "Non-circulating membership changes by kind",
+        ),
         &["kind"],
     )
-    .expect("Failed to create non-circulating changes counter");
+    .expect("Failed to create non-circulating changes counter")
+});
 
-    /// Time from receiving a processed block to the store applying the Postgres
-    /// anchor that covers it, for blocks on the confirmed chain. Includes the
-    /// slot syncronizer poll.
-    pub static ref PROCESSED_CONFIRM_LATENCY_MS: Histogram = Histogram::with_opts(
-        HistogramOpts::new("cloudbreak_api_processed_confirm_latency_ms", "Processed block receipt to Postgres confirmed, in milliseconds")
-            .buckets(vec![
-                100.0, 200.0, 300.0, 400.0, 500.0, 750.0, 1_000.0, 1_500.0, 2_000.0, 3_000.0,
-                5_000.0, 10_000.0, 20_000.0,
-            ]),
+/// Time from receiving a processed block to the store applying the Postgres
+/// anchor that covers it, for blocks on the confirmed chain. Includes the
+/// slot syncronizer poll.
+pub static PROCESSED_CONFIRM_LATENCY_MS: LazyLock<Histogram> = LazyLock::new(|| {
+    Histogram::with_opts(
+        HistogramOpts::new(
+            "cloudbreak_api_processed_confirm_latency_ms",
+            "Processed block receipt to Postgres confirmed, in milliseconds",
+        )
+        .buckets(vec![
+            100.0, 200.0, 300.0, 400.0, 500.0, 750.0, 1_000.0, 1_500.0, 2_000.0, 3_000.0, 5_000.0,
+            10_000.0, 20_000.0,
+        ]),
     )
-    .expect("Failed to create processed confirm latency histogram");
+    .expect("Failed to create processed confirm latency histogram")
+});
 
-    /// Mint cache entries by `side` (`api`, `indexer`) and map (`immutable`, `mutable`, `tombstone`).
-    pub static ref MINT_CACHE_ENTRIES: IntGaugeVec = IntGaugeVec::new(
-        Opts::new("cloudbreak_mint_cache_entries", "Mint cache entries by side and map"),
+/// Mint cache entries by `side` (`api`, `indexer`) and map (`immutable`, `mutable`, `tombstone`).
+pub static MINT_CACHE_ENTRIES: LazyLock<IntGaugeVec> = LazyLock::new(|| {
+    IntGaugeVec::new(
+        Opts::new(
+            "cloudbreak_mint_cache_entries",
+            "Mint cache entries by side and map",
+        ),
         &["side", "map"],
     )
-    .expect("Failed to create mint cache entries gauge");
+    .expect("Failed to create mint cache entries gauge")
+});
 
-    /// Mint changes applied per confirmed block, by `side` and kind.
-    pub static ref MINT_CACHE_CHANGES_PER_BLOCK: HistogramVec = HistogramVec::new(
-        HistogramOpts::new("cloudbreak_mint_cache_changes_per_block", "Mint changes applied per confirmed block, by side and kind")
-            .buckets(vec![0.0, 1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0, 500.0, 1_000.0]),
+/// Mint changes applied per confirmed block, by `side` and kind.
+pub static MINT_CACHE_CHANGES_PER_BLOCK: LazyLock<HistogramVec> = LazyLock::new(|| {
+    HistogramVec::new(
+        HistogramOpts::new(
+            "cloudbreak_mint_cache_changes_per_block",
+            "Mint changes applied per confirmed block, by side and kind",
+        )
+        .buckets(vec![
+            0.0, 1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0, 500.0, 1_000.0,
+        ]),
         &["side", "kind"],
     )
-    .expect("Failed to create mint cache changes histogram");
+    .expect("Failed to create mint cache changes histogram")
+});
 
-    /// Mint cache time in microseconds, by `side` and stage. Indexer: `classify`, `apply` per
-    /// block, `write` per write to `mints`. API: `ingest` (feed thread), `apply` (confirmed slot).
-    pub static ref MINT_CACHE_BLOCK_MICROSECONDS: HistogramVec = HistogramVec::new(
-        HistogramOpts::new("cloudbreak_mint_cache_block_microseconds", "Mint cache time in microseconds, by side and stage")
-            .buckets(vec![
-                10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1_000.0, 2_500.0, 5_000.0, 10_000.0,
-                25_000.0, 50_000.0, 100_000.0, 250_000.0, 500_000.0, 1_000_000.0,
-            ]),
+/// Mint cache time in microseconds, by `side` and stage. Indexer: `classify`, `apply` per
+/// block, `write` per write to `mints`. API: `ingest` (feed thread), `apply` (confirmed slot).
+pub static MINT_CACHE_BLOCK_MICROSECONDS: LazyLock<HistogramVec> = LazyLock::new(|| {
+    HistogramVec::new(
+        HistogramOpts::new(
+            "cloudbreak_mint_cache_block_microseconds",
+            "Mint cache time in microseconds, by side and stage",
+        )
+        .buckets(vec![
+            10.0,
+            25.0,
+            50.0,
+            100.0,
+            250.0,
+            500.0,
+            1_000.0,
+            2_500.0,
+            5_000.0,
+            10_000.0,
+            25_000.0,
+            50_000.0,
+            100_000.0,
+            250_000.0,
+            500_000.0,
+            1_000_000.0,
+        ]),
         &["side", "stage"],
     )
-    .expect("Failed to create mint cache block histogram");
+    .expect("Failed to create mint cache block histogram")
+});
 
-    /// Seconds until the cache was ready, by `side`. Indexer: the final `mints` write of the
-    /// bootstrap. API: the full `mints` table load.
-    pub static ref MINT_CACHE_STARTUP_SECONDS: GaugeVec = GaugeVec::new(
-        Opts::new("cloudbreak_mint_cache_startup_seconds", "Mint cache startup duration by side"),
+/// Seconds until the cache was ready, by `side`. Indexer: the final `mints` write of the
+/// bootstrap. API: the full `mints` table load.
+pub static MINT_CACHE_STARTUP_SECONDS: LazyLock<GaugeVec> = LazyLock::new(|| {
+    GaugeVec::new(
+        Opts::new(
+            "cloudbreak_mint_cache_startup_seconds",
+            "Mint cache startup duration by side",
+        ),
         &["side"],
     )
-    .expect("Failed to create mint cache startup gauge");
+    .expect("Failed to create mint cache startup gauge")
+});
 
-    /// Indexer: mint writes with no stored change (supply only).
-    pub static ref MINT_CACHE_UNCHANGED_WRITES_TOTAL: IntCounter = IntCounter::new(
-        "cloudbreak_mint_cache_unchanged_writes_total", "Mint writes that changed nothing jsonParsed reads"
+/// Indexer: mint writes with no stored change (supply only).
+pub static MINT_CACHE_UNCHANGED_WRITES_TOTAL: LazyLock<IntCounter> = LazyLock::new(|| {
+    IntCounter::new(
+        "cloudbreak_mint_cache_unchanged_writes_total",
+        "Mint writes that changed nothing jsonParsed reads",
     )
-    .expect("Failed to create mint cache unchanged writes counter");
+    .expect("Failed to create mint cache unchanged writes counter")
+});
 
-    /// Indexer: failed writes to `mints`. The rows are retried with the next write.
-    pub static ref MINT_CACHE_DB_WRITE_ERRORS_TOTAL: IntCounter = IntCounter::new(
-        "cloudbreak_mint_cache_db_write_errors_total", "Failed writes to the mints table"
+/// Indexer: failed writes to `mints`. The rows are retried with the next write.
+pub static MINT_CACHE_DB_WRITE_ERRORS_TOTAL: LazyLock<IntCounter> = LazyLock::new(|| {
+    IntCounter::new(
+        "cloudbreak_mint_cache_db_write_errors_total",
+        "Failed writes to the mints table",
     )
-    .expect("Failed to create mint cache write errors counter");
+    .expect("Failed to create mint cache write errors counter")
+});
 
-    /// API: mint lookups by where they were served and why.
-    pub static ref MINT_CACHE_LOOKUPS_TOTAL: IntCounterVec = IntCounterVec::new(
-        Opts::new("cloudbreak_mint_cache_lookups_total", "Mint lookups by source and reason"),
+/// API: mint lookups by where they were served and why.
+pub static MINT_CACHE_LOOKUPS_TOTAL: LazyLock<IntCounterVec> = LazyLock::new(|| {
+    IntCounterVec::new(
+        Opts::new(
+            "cloudbreak_mint_cache_lookups_total",
+            "Mint lookups by source and reason",
+        ),
         &["source", "reason"],
     )
-    .expect("Failed to create mint cache lookups counter");
+    .expect("Failed to create mint cache lookups counter")
+});
 
-    /// API: `mints` table reloads by reason and result.
-    pub static ref MINT_CACHE_RELOADS_TOTAL: IntCounterVec = IntCounterVec::new(
-        Opts::new("cloudbreak_mint_cache_reloads_total", "Mint cache reloads from the mints table"),
+/// API: `mints` table reloads by reason and result.
+pub static MINT_CACHE_RELOADS_TOTAL: LazyLock<IntCounterVec> = LazyLock::new(|| {
+    IntCounterVec::new(
+        Opts::new(
+            "cloudbreak_mint_cache_reloads_total",
+            "Mint cache reloads from the mints table",
+        ),
         &["reason", "result"],
     )
-    .expect("Failed to create mint cache reloads counter");
+    .expect("Failed to create mint cache reloads counter")
+});
 
-    /// API: blocks waiting in the mint buffer for their confirmed notification.
-    pub static ref MINT_CACHE_BUFFER_BLOCKS: IntGauge = IntGauge::new(
-        "cloudbreak_mint_cache_buffer_blocks", "Blocks in the mint buffer"
+/// API: blocks waiting in the mint buffer for their confirmed notification.
+pub static MINT_CACHE_BUFFER_BLOCKS: LazyLock<IntGauge> = LazyLock::new(|| {
+    IntGauge::new(
+        "cloudbreak_mint_cache_buffer_blocks",
+        "Blocks in the mint buffer",
     )
-    .expect("Failed to create mint cache buffer gauge");
+    .expect("Failed to create mint cache buffer gauge")
+});
 
-    /// API: last confirmed slot applied to the mint cache.
-    pub static ref MINT_CACHE_APPLIED_THROUGH: IntGauge = IntGauge::new(
-        "cloudbreak_mint_cache_applied_through", "Last confirmed slot applied to the mint cache"
+/// API: last confirmed slot applied to the mint cache.
+pub static MINT_CACHE_APPLIED_THROUGH: LazyLock<IntGauge> = LazyLock::new(|| {
+    IntGauge::new(
+        "cloudbreak_mint_cache_applied_through",
+        "Last confirmed slot applied to the mint cache",
     )
-    .expect("Failed to create mint cache applied-through gauge");
-}
+    .expect("Failed to create mint cache applied-through gauge")
+});
 
 pub fn increment_grpc_timeout_errors() {
     GRPC_TIMEOUT_ERRORS.inc();

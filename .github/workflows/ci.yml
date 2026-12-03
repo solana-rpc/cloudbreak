@@ -1,0 +1,168 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  fmt:
+    name: fmt
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: step-security/harden-runner@v2.23.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - run: cargo fmt --all -- --check
+
+  clippy:
+    name: clippy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: step-security/harden-runner@v2.23.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          shared-key: clippy
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      # Report only: unwraps in the API show as annotations and never fail the job.
+      - name: unwrap report (api)
+        continue-on-error: true
+        run: |
+          cargo clippy -p cloudbreak-api --lib --locked --color never --message-format=short -- -W clippy::unwrap_used 2>&1 \
+            | grep '^crates/api/' | grep -F 'unwrap()' \
+            | sed -E 's/^([^:]+):([0-9]+):([0-9]+): warning: (.*)$/::warning file=\1,line=\2,col=\3::\4/' || true
+
+  test:
+    name: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: step-security/harden-runner@v2.23.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          shared-key: test
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: taiki-e/install-action@v2.90.8
+        with:
+          tool: cargo-nextest
+      - run: cargo nextest run --workspace --locked
+
+  migrations:
+    name: migrations
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: postgres:16@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a
+        env:
+          POSTGRES_USER: cloudbreak
+          POSTGRES_PASSWORD: cloudbreak
+          POSTGRES_DB: cloudbreak
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U cloudbreak"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      DATABASE_URL: postgres://cloudbreak:cloudbreak@localhost:5432/cloudbreak
+      CLOUDBREAK_MIGRATION_CONFIG: example.cloudbreak.migration.toml
+    steps:
+      - uses: step-security/harden-runner@v2.23.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          shared-key: migrations
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo build -p cloudbreak-migration --locked
+      # Apply every migration, roll every one back, then apply them again.
+      - run: ./target/debug/cloudbreak-migration up
+      - run: ./target/debug/cloudbreak-migration reset
+      - run: ./target/debug/cloudbreak-migration up
+
+  toolchain:
+    name: toolchain matches Agave
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: step-security/harden-runner@v2.23.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - run: scripts/check-toolchain-matches-agave.sh
+
+  deny:
+    name: deny (licenses, bans, sources)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: step-security/harden-runner@v2.23.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@v2.90.8
+        with:
+          tool: cargo-deny
+      - run: cargo deny --locked check licenses bans sources
+
+  lint-misc:
+    name: shear, typos, toml, markdown
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: step-security/harden-runner@v2.23.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@v2.90.8
+        with:
+          tool: cargo-shear,typos,tombi
+      - run: cargo shear
+      - run: typos
+      - run: tombi format --check
+      - run: tombi lint
+      - uses: rvben/rumdl@v0.3.6
+        with:
+          version: "0.3.6"

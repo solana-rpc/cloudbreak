@@ -49,8 +49,8 @@ use crate::error::RpcError;
 use crate::http::CloudbreakRpcState;
 use crate::methods::resolve_commitment;
 use crate::slot_syncronizer::SlotSyncronizerData;
-use cloudbreak_core::utils::token::is_token_program;
 use crate::{db_query, metrics};
+use cloudbreak_core::utils::token::is_token_program;
 
 /// How one request reads: at a commitment, or through processed blocks.
 pub(crate) struct Read {

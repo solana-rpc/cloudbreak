@@ -11,7 +11,7 @@ use crate::error::RpcError;
 use crate::http::CloudbreakRpcState;
 use crate::metrics;
 use crate::metrics::GpaMetricsData;
-use crate::modules::cache::{GpaProcessor, KeyedRpcAccount, MaybeJsonAccount};
+use crate::modules::cache::{FedAccounts, GpaProcessor, KeyedRpcAccount, MaybeJsonAccount};
 use crate::modules::mint_resolver::MintResolver;
 use crate::utils::encoding::check_account_data_len_for_encoding;
 use crate::utils::row_account::RowAccount;
@@ -92,16 +92,27 @@ pub async fn get_program_accounts(
     if let Some(min_context_slot) = config.account_config.min_context_slot
         && latest_slot < min_context_slot
     {
-        return Err(RpcError::MinContextSlotNotReached { context_slot: latest_slot });
+        return Err(RpcError::MinContextSlotNotReached {
+            context_slot: latest_slot,
+        });
     }
 
-    let context_slot = config
-        .with_context
-        .unwrap_or(false)
-        .then_some(latest_slot);
+    let context_slot = config.with_context.unwrap_or(false).then_some(latest_slot);
 
     let sql_filters = SqlFilters::build(&program, config.filters.as_deref().unwrap_or(&[]), label)?;
     let metrics_data = GpaMetricsData::new(sql_filters.label.clone());
+
+    // A query the gRPC feed keeps current is answered from memory, without Postgres.
+    if let Some((slot, accounts)) = state.gpa_processor.fed_query(program, &config, latest_slot) {
+        return Ok(GpaStreamingResponse {
+            context_slot: context_slot.map(|_| slot),
+            accounts_stream: fed_accounts_stream(accounts, state.gpa_stream_batch_size),
+            metrics_data: Some(metrics_data),
+            gpa_processor: GpaProcessor::Standard,
+            program,
+            encoding,
+        });
+    }
 
     let mut request_processor = state
         .gpa_processor
@@ -182,7 +193,24 @@ fn gpa_db_query(
             );
             let mut first_loop_iteration = true;
 
-            let mut rows = gpa_sql.query().fetch(&pool);
+            // `big_mint_scan` must live until the last row: dropping it returns its permit.
+            // The wait for a permit counts against `queries_timeout`.
+            let filters = input.config.filters.as_deref().unwrap_or(&[]);
+            let big_mint_scans = &input.state.big_mint_scans;
+            let mut big_mint_scan = match big_mint_scans.begin(&pool, &input.program, filters).await
+            {
+                Ok(big_mint_scan) => big_mint_scan,
+                Err(e) => {
+                    tracing::error!("Database query error: {}", e);
+                    let _ = tx.send(Err(RpcError::InternalError));
+                    return;
+                }
+            };
+
+            let mut rows = match big_mint_scan.as_mut() {
+                Some(big_mint_scan) => gpa_sql.query().fetch(big_mint_scan.connection()),
+                None => gpa_sql.query().fetch(&pool),
+            };
             let mut batch: Vec<PgRow> = Vec::with_capacity(gpa_stream_batch_size.unwrap_or(0));
 
             loop {
@@ -284,6 +312,25 @@ fn gpa_db_query(
     tokio::task::spawn_blocking(move || runtime.block_on(fetch));
 
     rx
+}
+
+/// Streams the cached bytes of a fed query in the batch size of the Postgres path.
+fn fed_accounts_stream(
+    accounts: FedAccounts,
+    batch_size: Option<NonZeroUsize>,
+) -> EncodedAccountBatchStream {
+    let batch_size = batch_size.map_or(accounts.len().max(1), NonZeroUsize::get);
+    let batches = (0..accounts.len()).step_by(batch_size).map(move |start| {
+        let end = (start + batch_size).min(accounts.len());
+        Ok(accounts[start..end]
+            .iter()
+            .map(|(pubkey, bytes)| MaybeJsonAccount::Cached {
+                pubkey: *pubkey,
+                bytes: bytes.clone(),
+            })
+            .collect())
+    });
+    Box::pin(futures::stream::iter(batches))
 }
 
 pub struct GpaEncodingInput {

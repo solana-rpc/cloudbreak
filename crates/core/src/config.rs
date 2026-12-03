@@ -20,6 +20,8 @@ use std::str::FromStr;
 use std::time::Duration;
 use toml::from_str;
 
+use crate::utils::secret::Redacted;
+
 pub const DEFAULT_API_PROM_METRICS_COLLECTOR_PORT: u16 = 8875;
 pub const DEFAULT_OTLP_COLLECTOR_PORT: u16 = 4318;
 pub const DEFAULT_API_SERVER_PORT: u16 = 4000;
@@ -28,7 +30,13 @@ pub trait TryLoadConfig: Sized + DeserializeOwned {
     fn try_load(path: &str) -> Result<Self> {
         let config = fs::read_to_string(path)?;
 
-        Ok(from_str(&config)?)
+        // The toml error's Display quotes the bad line, which can hold a password.
+        from_str(&config).map_err(|err| {
+            let line = err
+                .span()
+                .map_or(0, |span| config[..span.start].matches('\n').count() + 1);
+            anyhow::anyhow!("invalid config {path} at line {line}: {}", err.message())
+        })
     }
 }
 
@@ -38,7 +46,7 @@ pub struct GrpcConfig {
     pub endpoint: String,
     /// The token to use for authentication.
     #[serde(rename = "x-token")]
-    pub x_token: Option<String>,
+    pub x_token: Option<Redacted<String>>,
     /// The timeout for the connection.
     pub timeout: u64,
     /// The count of workers handling subscription events simultaneously
@@ -89,14 +97,6 @@ pub struct GrpcConfig {
 }
 
 impl GrpcConfig {
-    pub fn rpc_url(&self) -> String {
-        format!(
-            "{}/{}:8899",
-            self.endpoint,
-            self.x_token.clone().unwrap_or_default()
-        )
-    }
-
     const fn default_sources_channel_size() -> usize {
         1_000
     }
@@ -256,7 +256,7 @@ impl EnvironmentInfo {
 
 #[derive(Deserialize, Default, Debug, Clone)]
 pub struct DatabaseConfig {
-    pub url: String,
+    pub url: Redacted<String>,
     #[serde(rename = "max-connections")]
     pub max_connections: Option<u32>,
     #[serde(rename = "min-connections")]
@@ -288,7 +288,7 @@ pub struct DatabaseConfig {
     #[serde(rename = "sqlx-logging")]
     pub sqlx_logging: Option<bool>,
     #[serde(rename = "sqlcipher-key")]
-    pub sqlcipher_key: Option<Cow<'static, str>>,
+    pub sqlcipher_key: Option<Redacted<Cow<'static, str>>>,
     #[serde(rename = "schema-search-path")]
     pub schema_search_path: Option<String>,
     #[serde(rename = "test-before-acquire")]
@@ -349,7 +349,7 @@ impl DatabaseConfig {
 
 impl From<DatabaseConfig> for ConnectOptions {
     fn from(config: DatabaseConfig) -> Self {
-        let mut options = ConnectOptions::new(config.url);
+        let mut options = ConnectOptions::new(config.url.into_inner());
 
         if let Some(max_conn) = config.max_connections {
             options.max_connections(max_conn);
@@ -373,7 +373,7 @@ impl From<DatabaseConfig> for ConnectOptions {
             options.sqlx_logging(sqlx_logging);
         }
         if let Some(key) = config.sqlcipher_key {
-            options.sqlcipher_key(key);
+            options.sqlcipher_key(key.into_inner());
         }
         if let Some(path) = config.schema_search_path {
             options.set_schema_search_path(path);
@@ -477,7 +477,10 @@ pub struct SupplyConfig {
     pub enabled: bool,
     /// Accounts kept resident in the hot-accounts map, about 65 bytes each.
     /// Stake accounts live in the non-circulating stake map instead.
-    #[serde(rename = "hot-accounts", default = "SupplyConfig::default_hot_accounts")]
+    #[serde(
+        rename = "hot-accounts",
+        default = "SupplyConfig::default_hot_accounts"
+    )]
     pub hot_accounts: usize,
 }
 
@@ -822,10 +825,43 @@ pub struct ApiConfig {
     /// and the indexer's `[mint-cache]`.
     #[serde(rename = "mint-cache", default)]
     pub mint_cache: Option<MintCacheConfig>,
+    /// Bounds how many full scans of the listed big mints run at once. See
+    /// `modules::big_mint_scans` in the API.
+    #[serde(rename = "big-mint-scans", default)]
+    pub big_mint_scans: Option<BigMintScansConfig>,
     /// Serves getVoteAccounts from `epoch_stakes`. Set it together with the indexer's
     /// `[vote-accounts]` section.
     #[serde(rename = "vote-accounts", default)]
     pub vote_accounts: Option<VoteAccountsConfig>,
+}
+
+/// The `[big-mint-scans]` API section. A token gPA on one of `mints` without an owner filter or a
+/// 32-byte delegate filter waits while `max-concurrent` of them run, then runs with the planner
+/// settings.
+#[derive(Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct BigMintScansConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub mints: Vec<PubkeyDef>,
+    #[serde(
+        rename = "max-concurrent",
+        default = "BigMintScansConfig::default_max_concurrent"
+    )]
+    pub max_concurrent: usize,
+    /// `max_parallel_workers_per_gather` for these scans; the server setting when unset.
+    #[serde(rename = "max-parallel-workers", default)]
+    pub max_parallel_workers: Option<u32>,
+    /// Turns plain index scans off for these scans, so the planner uses a bitmap heap scan.
+    #[serde(rename = "bitmap-scan", default)]
+    pub bitmap_scan: bool,
+}
+
+impl BigMintScansConfig {
+    const fn default_max_concurrent() -> usize {
+        2
+    }
 }
 
 /// The Yellowstone gRPC endpoint of the API feed. See `modules::grpc`. The connection knobs
@@ -840,7 +876,7 @@ pub struct ApiGrpcConfig {
     pub endpoint: String,
     /// Sent as the `x-token` header.
     #[serde(rename = "x-token", default)]
-    pub x_token: Option<String>,
+    pub x_token: Option<Redacted<String>>,
     /// Connect and request timeout, in seconds.
     #[serde(default = "ApiGrpcConfig::default_timeout")]
     pub timeout: u64,
@@ -971,7 +1007,9 @@ impl MintCacheConfig {
             "mint-cache requires the [snapshot] section"
         );
         anyhow::ensure!(
-            config.programs.is_program_selected(&LEGACY_TOKEN_PROGRAM_ID)
+            config
+                .programs
+                .is_program_selected(&LEGACY_TOKEN_PROGRAM_ID)
                 && config.programs.is_program_selected(&TOKEN_2022_PROGRAM_ID),
             "mint-cache requires both token programs in the [programs] filter"
         );
@@ -1008,6 +1046,10 @@ pub struct GpaCacheConfig {
     /// back under the cap. Required when `max_bytes_query_cleanup` is set, and
     /// ignored otherwise (no query is pinned without `max_bytes_query_cleanup`).
     pub max_pinned_bytes_ratio: Option<f64>,
+    /// Keeps the cached queries of `grpc_feed_owners` current from the `[grpc]` feed.
+    pub grpc_feed_enabled: bool,
+    /// The programs whose cached queries the gRPC feed keeps current.
+    pub grpc_feed_owners: Vec<Pubkey>,
 }
 
 /// Raw, file-facing shape of [`GpaCacheConfig`]. Deserialized first so we can
@@ -1022,6 +1064,10 @@ struct GpaCacheConfigRaw {
     max_bytes_query_cleanup: Option<usize>,
     #[serde(rename = "max-pinned-bytes-ratio", default)]
     max_pinned_bytes_ratio: Option<f64>,
+    #[serde(rename = "grpc-feed-enabled", default)]
+    grpc_feed_enabled: bool,
+    #[serde(rename = "grpc-feed-owners", default)]
+    grpc_feed_owners: Vec<PubkeyDef>,
 }
 
 impl TryFrom<GpaCacheConfigRaw> for GpaCacheConfig {
@@ -1043,12 +1089,55 @@ impl TryFrom<GpaCacheConfigRaw> for GpaCacheConfig {
             ));
         }
 
+        let grpc_feed_owners: Vec<Pubkey> = raw.grpc_feed_owners.into_iter().map(|o| o.0).collect();
+        if raw.grpc_feed_enabled && grpc_feed_owners.is_empty() {
+            return Err("`grpc-feed-owners` must list at least one program when `grpc-feed-enabled` is true".to_string());
+        }
+        // Token-program `jsonParsed` needs mint data, which the feed does not encode.
+        if let Some(owner) = grpc_feed_owners
+            .iter()
+            .find(|owner| crate::utils::token::is_token_program(owner))
+        {
+            return Err(format!(
+                "`grpc-feed-owners` does not support the token program {owner}"
+            ));
+        }
+
         Ok(Self {
             max_total_bytes: raw.max_total_bytes,
             min_bytes_per_query: raw.min_bytes_per_query,
             max_bytes_query_cleanup: raw.max_bytes_query_cleanup,
             max_pinned_bytes_ratio: raw.max_pinned_bytes_ratio,
+            grpc_feed_enabled: raw.grpc_feed_enabled,
+            grpc_feed_owners,
         })
+    }
+}
+
+impl GpaCacheConfig {
+    /// The owners the gRPC feed keeps current; empty when the feed is disabled.
+    pub fn feed_owners(&self) -> &[Pubkey] {
+        if self.grpc_feed_enabled {
+            &self.grpc_feed_owners
+        } else {
+            &[]
+        }
+    }
+
+    /// The gRPC feed needs `[grpc]` and the slot syncronizer, which applies each slot before publishing it.
+    pub fn check_required_api_modules(&self, config: &ApiConfig) -> Result<()> {
+        if !self.grpc_feed_enabled {
+            return Ok(());
+        }
+        anyhow::ensure!(
+            config.grpc_enabled(),
+            "gpa-cache grpc-feed-enabled requires [grpc] enabled = true"
+        );
+        anyhow::ensure!(
+            config.slot_syncronizer.enabled,
+            "gpa-cache grpc-feed-enabled requires [slot-syncronizer] enabled = true"
+        );
+        Ok(())
     }
 }
 
@@ -1653,6 +1742,10 @@ impl ApiConfig {
     pub fn grpc_enabled(&self) -> bool {
         self.grpc.as_ref().is_some_and(|grpc| grpc.enabled)
     }
+
+    pub fn gpa_cache_feed_enabled(&self) -> bool {
+        self.gpa_cache.as_ref().is_some_and(|c| c.grpc_feed_enabled)
+    }
 }
 
 #[derive(Deserialize, Debug)]
@@ -1982,7 +2075,10 @@ url = "postgres://localhost/cloudbreak"
             ))
             .unwrap();
             let err = check(&config, section).unwrap_err().to_string();
-            assert!(err.contains("slot-syncronizer") && err.contains(section), "{err}");
+            assert!(
+                err.contains("slot-syncronizer") && err.contains(section),
+                "{err}"
+            );
         }
     }
 
@@ -1990,8 +2086,7 @@ url = "postgres://localhost/cloudbreak"
     fn grpc_consumers_require_grpc() {
         for section in ["processed-accounts", "mint-cache"] {
             for grpc in ["", "[grpc]\nenabled = false\nendpoint = \"http://grpc\"\n"] {
-                let config =
-                    api_config(&format!("{grpc}\n[{section}]\nenabled = true\n")).unwrap();
+                let config = api_config(&format!("{grpc}\n[{section}]\nenabled = true\n")).unwrap();
                 let err = check(&config, section).unwrap_err().to_string();
                 assert!(err.contains("[grpc]") && err.contains(section), "{err}");
             }
@@ -2007,7 +2102,10 @@ url = "postgres://localhost/cloudbreak"
         assert!(config.grpc_enabled());
         let grpc = config.grpc.as_ref().unwrap();
         assert_eq!(grpc.endpoint, "http://grpc");
-        assert_eq!(grpc.x_token.as_deref(), Some("t"));
+        assert_eq!(
+            grpc.x_token.as_ref().map(|t| t.expose().as_str()),
+            Some("t")
+        );
         let indexer = grpc.to_grpc_config();
         assert_eq!((indexer.timeout, indexer.max_grpc_errors), (60, 1));
         assert_eq!(indexer.reconnect_give_up, Duration::from_secs(600));
@@ -2030,11 +2128,84 @@ url = "postgres://localhost/cloudbreak"
     }
 
     #[test]
+    fn big_mint_scans_defaults_and_keys() {
+        assert!(api_config("").unwrap().big_mint_scans.is_none());
+        let scans = api_config("[big-mint-scans]\n")
+            .unwrap()
+            .big_mint_scans
+            .unwrap();
+        assert!(!scans.enabled && scans.mints.is_empty() && !scans.bitmap_scan);
+        assert_eq!(
+            (scans.max_concurrent, scans.max_parallel_workers),
+            (2, None)
+        );
+
+        let mint = Pubkey::new_from_array([7; 32]);
+        let scans = api_config(&format!(
+            "[big-mint-scans]\nenabled = true\nmints = [\"{mint}\"]\nmax-concurrent = 4\n\
+             max-parallel-workers = 0\nbitmap-scan = true\n"
+        ))
+        .unwrap()
+        .big_mint_scans
+        .unwrap();
+        assert!(scans.enabled && scans.bitmap_scan);
+        assert_eq!(scans.mints.iter().map(|m| m.0).collect::<Vec<_>>(), [mint]);
+        assert_eq!(
+            (scans.max_concurrent, scans.max_parallel_workers),
+            (4, Some(0))
+        );
+
+        let err = api_config("[big-mint-scans]\nunknown = 2\n")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("unknown field"), "{err}");
+    }
+
+    #[test]
     fn mint_cache_defaults_and_gate() {
         let config = api_config("[mint-cache]\nenabled = true\n").unwrap();
         assert!(config.mint_cache_enabled());
         let config = api_config("[mint-cache]\nenabled = false\n").unwrap();
         assert!(!config.mint_cache_enabled());
+    }
+
+    const GPA_CACHE: &str = "[gpa-cache]\nmax-total-bytes = 1000\nmin-bytes-per-query = 10\n";
+    const VOTE: &str = "Vote111111111111111111111111111111111111111";
+
+    #[test]
+    fn gpa_cache_feed_parses_and_is_off_by_default() {
+        let config = api_config(GPA_CACHE).unwrap();
+        assert!(!config.gpa_cache_feed_enabled());
+        assert!(config.gpa_cache.unwrap().feed_owners().is_empty());
+
+        let extra =
+            format!("{GPA_CACHE}grpc-feed-enabled = true\ngrpc-feed-owners = [\"{VOTE}\"]\n");
+        let config = api_config(&extra).unwrap();
+        assert!(config.gpa_cache_feed_enabled());
+        let owners = config.gpa_cache.as_ref().unwrap().feed_owners().to_vec();
+        assert_eq!(owners, vec![Pubkey::from_str(VOTE).unwrap()]);
+    }
+
+    #[test]
+    fn gpa_cache_feed_rejects_no_owners_and_token_programs() {
+        assert!(api_config(&format!("{GPA_CACHE}grpc-feed-enabled = true\n")).is_err());
+        let token = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
+        let extra =
+            format!("{GPA_CACHE}grpc-feed-enabled = true\ngrpc-feed-owners = [\"{token}\"]\n");
+        assert!(api_config(&extra).is_err());
+    }
+
+    #[test]
+    fn gpa_cache_feed_requires_grpc_and_the_slot_syncronizer() {
+        let feed =
+            format!("{GPA_CACHE}grpc-feed-enabled = true\ngrpc-feed-owners = [\"{VOTE}\"]\n");
+        let config = api_config(&feed).unwrap();
+        let gpa_cache = config.gpa_cache.as_ref().unwrap();
+        assert!(gpa_cache.check_required_api_modules(&config).is_err());
+
+        let config = api_config(&format!("{feed}[grpc]\nenabled = true\n")).unwrap();
+        let gpa_cache = config.gpa_cache.as_ref().unwrap();
+        assert!(gpa_cache.check_required_api_modules(&config).is_ok());
     }
 
     #[test]

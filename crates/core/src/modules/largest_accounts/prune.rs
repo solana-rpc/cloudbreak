@@ -21,10 +21,12 @@ pub async fn prune_largest_accounts(db: &DatabaseConnection, slot: u64, config: 
         [Value::BigInt(Some(slot as i64))],
     ));
 
-    let result = timeout(query_timeout, query).await.unwrap_or_else(|elapsed| {
-        tracing::error!("prune_largest_accounts timeout ERROR: {}", elapsed);
-        Err(sea_orm::DbErr::RecordNotInserted)
-    });
+    let result = timeout(query_timeout, query)
+        .await
+        .unwrap_or_else(|elapsed| {
+            tracing::error!("prune_largest_accounts timeout ERROR: {}", elapsed);
+            Err(sea_orm::DbErr::RecordNotInserted)
+        });
 
     if let Err(e) = result {
         metrics::LARGEST_ACCOUNTS_DB_ERRORS.inc();

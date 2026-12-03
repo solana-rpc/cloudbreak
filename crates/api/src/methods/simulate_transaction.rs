@@ -4,7 +4,6 @@ use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
 use agave_feature_set::{FEATURE_NAMES, FeatureSet};
-use solana_syscalls::create_program_runtime_environment;
 use base64::Engine as _;
 use rust_decimal::prelude::ToPrimitive;
 use sea_orm::sqlx::{self, Row};
@@ -20,6 +19,8 @@ use solana_hash::Hash;
 use solana_loader_v3_interface::state::UpgradeableLoaderState;
 use solana_message::v0::{LoadedAddresses, MessageAddressTableLookup};
 use solana_message::{AddressLoader, VersionedMessage};
+use solana_nonce_account::verify_nonce_account;
+use solana_packet::PACKET_DATA_SIZE;
 use solana_precompile_error::PrecompileError;
 use solana_program_runtime::execution_budget::{
     SVMTransactionExecutionAndFeeBudgetLimits, SVMTransactionExecutionBudget,
@@ -31,10 +32,10 @@ use solana_program_runtime::loaded_programs::{
 use solana_program_runtime::program_cache_entry::ProgramCacheEntry;
 use solana_pubkey::Pubkey;
 use solana_rpc_client_api::config::RpcSimulateTransactionConfig;
-use solana_runtime_transaction::transaction_meta::TransactionConfiguration;
 use solana_rpc_client_api::response::{
     Response as RpcResponse, RpcBlockhash, RpcResponseContext, RpcSimulateTransactionResult,
 };
+use solana_runtime_transaction::transaction_meta::TransactionConfiguration;
 use solana_svm::account_loader::{CheckedTransactionDetails, TransactionCheckResult};
 use solana_svm::transaction_balances::{BalanceCollector, SvmTokenInfo};
 use solana_svm::transaction_processing_result::ProcessedTransaction;
@@ -43,9 +44,8 @@ use solana_svm::transaction_processor::{
     TransactionProcessingConfig, TransactionProcessingEnvironment,
 };
 use solana_svm_callback::{InvokeContextCallback, TransactionProcessingCallback};
-use solana_nonce_account::verify_nonce_account;
-use solana_packet::PACKET_DATA_SIZE;
 use solana_svm_transaction::svm_message::{SVMMessage, SVMStaticMessage};
+use solana_syscalls::create_program_runtime_environment;
 use solana_transaction::sanitized::{MessageHash, SanitizedTransaction};
 use solana_transaction::versioned::VersionedTransaction;
 use solana_transaction_error::{AddressLoaderError, TransactionError};
@@ -89,7 +89,9 @@ pub async fn simulate_transaction(
 
     let requested_addresses: Vec<Pubkey> = match &config.accounts {
         Some(accounts_config) => {
-            let encoding = accounts_config.encoding.unwrap_or(UiAccountEncoding::Base64);
+            let encoding = accounts_config
+                .encoding
+                .unwrap_or(UiAccountEncoding::Base64);
             if matches!(
                 encoding,
                 UiAccountEncoding::Binary | UiAccountEncoding::Base58
@@ -139,7 +141,10 @@ pub async fn simulate_transaction(
         // v1 resolves addresses inline rather than through lookup tables.
         VersionedMessage::Legacy(_) | VersionedMessage::V1(_) => Vec::new(),
     };
-    let table_keys: Vec<Pubkey> = address_table_lookups.iter().map(|l| l.account_key).collect();
+    let table_keys: Vec<Pubkey> = address_table_lookups
+        .iter()
+        .map(|l| l.account_key)
+        .collect();
     let tables = fetch_lookup_tables(state, slot, &table_keys).await?;
     let address_loader = SimulationAddressLoader::new(tables);
 
@@ -902,8 +907,10 @@ impl InvokeContextCallback for SimulationBank {
 }
 
 impl TransactionProcessingCallback for SimulationBank {
-    fn get_account_shared_data(&self, pubkey: &Pubkey) -> Option<(AccountSharedData, Slot)> {
-        self.accounts.get(pubkey).cloned()
+    fn get_account_shared_data(&self, pubkey: &Pubkey) -> Option<AccountSharedData> {
+        self.accounts
+            .get(pubkey)
+            .map(|(account, _slot)| account.clone())
     }
 }
 
@@ -1131,7 +1138,7 @@ fn execute(
     for builtin in solana_builtins::BUILTINS {
         processor.add_builtin(
             builtin.program_id,
-            ProgramCacheEntry::new_builtin(0, builtin.register_fn),
+            ProgramCacheEntry::new_builtin(builtin.register_fn),
         );
     }
 
@@ -1159,6 +1166,7 @@ fn execute(
         all_or_nothing: false,
         strict_nonce_size_check: true,
         drop_noop_transactions: true,
+        drop_bail_out_transactions: true,
     };
 
     Ok(processor.load_and_execute_sanitized_transactions(
