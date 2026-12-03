@@ -35,7 +35,7 @@ encodings) reflects actual usage rather than a synthetic distribution. Results c
 | Commit (`main`)        | [`0290365`](https://github.com/solana-rpc/cloudbreak/commit/029036557b9cf5d18f0a738710372a505d344242) — _Implement getVoteAccounts method (#9)_ |
 | Date                   | 2026-06-29                                                                                                                                      |
 
-**Notes & caveats**
+### Notes & caveats
 
 - Because index creation happens _during_ the run, early requests for a not-yet-indexed access
   pattern can show elevated latency that improves as indexes come online. This is intentional — it

@@ -51,7 +51,9 @@ pub async fn get_multiple_accounts(
     if let Some(min_context_slot) = config.min_context_slot
         && latest_slot < min_context_slot
     {
-        return Err(RpcError::MinContextSlotNotReached { context_slot: latest_slot });
+        return Err(RpcError::MinContextSlotNotReached {
+            context_slot: latest_slot,
+        });
     }
 
     // Short-circuit for an empty input list, return `value: []` without touching the DB.

@@ -34,7 +34,7 @@ pub async fn fetch_record(
         return Ok(None);
     };
     let bytes: Vec<u8> = row.try_get("", "record")?;
-    decode_record(&bytes).map(Some).ok_or_else(|| {
-        DbErr::Custom(format!("corrupt largest_accounts record for mint {mint}"))
-    })
+    decode_record(&bytes)
+        .map(Some)
+        .ok_or_else(|| DbErr::Custom(format!("corrupt largest_accounts record for mint {mint}")))
 }

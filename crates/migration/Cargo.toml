@@ -22,7 +22,10 @@ path = "src/lib.rs"
 
 [dependencies]
 async-std = { workspace = true, features = ["attributes", "tokio1"] }
-solana-pubkey = { workspace = true }
-hex = { workspace = true }
 cloudbreak-core = { workspace = true }
+hex = { workspace = true }
 sea-orm-migration = { workspace = true, features = ["runtime-tokio-rustls", "sqlx-postgres"] }
+solana-pubkey = { workspace = true }
+
+[lints]
+workspace = true

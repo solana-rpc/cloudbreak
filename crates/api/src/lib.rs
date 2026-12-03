@@ -3,13 +3,14 @@
  * Copyright 2025-2026 Triton One Limited. All rights reserved.
  */
 
-use futures::future;
-use sea_orm::{ConnectOptions, Database};
-use std::sync::Arc;
-use std::time::Duration;
 use cloudbreak_core::modules::mint_cache::MintCache;
 use cloudbreak_core::modules::processed::ProcessedAccounts;
+use cloudbreak_core::utils::secret::connect_database;
 use cloudbreak_core::{ApiConfig, EnvironmentInfo, TryLoadConfig};
+use futures::future;
+use sea_orm::ConnectOptions;
+use std::sync::Arc;
+use std::time::Duration;
 
 use crate::{
     http::{CloudbreakRpcState, HeaderKeys},
@@ -26,12 +27,12 @@ use tracing::info;
 
 pub mod db_query;
 pub mod error;
+mod grpc_feed;
 mod http;
 pub mod methods;
 pub mod metrics;
 mod modules;
 pub mod query_tracker_client;
-mod grpc_feed;
 mod slot_syncronizer;
 mod utils;
 
@@ -64,10 +65,11 @@ pub async fn run(config: &str) -> cloudbreak_core::Result<()> {
         pg_opts.options([("statement_timeout", index_timeout.to_string())])
     });
 
-    let database = Database::connect(database_connect_options)
+    let database = connect_database(database_connect_options)
         .await
-        // sqlx puts the whole connection string, password included, in its error.
-        .map_err(|_| anyhow::anyhow!("failed to create index listener database connection"))?;
+        .map_err(|err| {
+            anyhow::anyhow!("failed to create index listener database connection: {err}")
+        })?;
 
     let query_tracker_client: Option<QueryTrackerClient> = match &config.query_tracker_client {
         Some(qt_config) => {
@@ -206,17 +208,16 @@ pub async fn run(config: &str) -> cloudbreak_core::Result<()> {
 
     let processed =
         ProcessedAccounts::from_config(config.processed_accounts.as_ref(), indexer_filter.clone());
-    let mut grpc_feed_handle =
-        match grpc_feed::spawn(
-            config.grpc.as_ref(),
-            &processed,
-            &mint_cache,
-            &gpa_feed,
-            anchor_rx,
-        ) {
-            Some(handle) => future::Either::Left(handle),
-            None => future::Either::Right(future::pending()),
-        };
+    let mut grpc_feed_handle = match grpc_feed::spawn(
+        config.grpc.as_ref(),
+        &processed,
+        &mint_cache,
+        &gpa_feed,
+        anchor_rx,
+    ) {
+        Some(handle) => future::Either::Left(handle),
+        None => future::Either::Right(future::pending()),
+    };
     info!("processed accounts: enabled: {}", processed.is_enabled());
     mint_cache.api().spawn_loader(database.clone());
     info!("mint cache: enabled: {}", mint_cache.is_enabled());

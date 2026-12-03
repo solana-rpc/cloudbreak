@@ -1,0 +1,43 @@
+name: Bug report
+description: Cloudbreak crashes, errors or behaves wrongly.
+labels: [bug]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The `solana-core` string that `getVersion` returns.
+      placeholder: solana4.4.2-grpc17.0.3-cloudbreak0.3.0+agave.4.4.2
+    validations:
+      required: true
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options: [API, Indexer, Snapshot loader, Query tracker, Migrations, dbtools, Other]
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: request
+    attributes:
+      label: Request or command
+      description: The JSON-RPC request or the command that shows the problem.
+      render: json
+  - type: textarea
+    id: config
+    attributes:
+      label: Relevant config
+      description: The config sections involved. Remove passwords, tokens and endpoints.
+      render: toml
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      render: text
