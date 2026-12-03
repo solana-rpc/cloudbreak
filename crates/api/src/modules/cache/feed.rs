@@ -158,8 +158,8 @@ struct FeedState {
     ring: VecDeque<(u64, Arc<BlockDelta>)>,
     ring_base: u64,
     ring_bytes: usize,
-    /// A confirmed row reported the indexer unhealthy since the last healthy one.
-    unhealthy: bool,
+    /// The first confirmed slot that reported the indexer unhealthy since the last healthy one.
+    unhealthy_since: Option<u64>,
 }
 
 impl FeedState {
@@ -304,10 +304,13 @@ impl GpaFeed {
         let started = Instant::now();
         let mut state = inner.state();
         if !healthy {
-            state.unhealthy = true;
-        } else if std::mem::take(&mut state.unhealthy) {
-            // The indexer repaired a gap: Postgres changed below the slots the queries came from.
-            tracing::info!(target: "gpa_cache", slot, "indexer healthy again; dropping the fed queries");
+            state.unhealthy_since.get_or_insert(slot);
+        } else if let Some(since) = state.unhealthy_since.take()
+            && slot.saturating_sub(since) > MAX_PENDING_SLOTS as u64
+        {
+            // A snapshot repair can change Postgres below the fed queries; a late block closes
+            // its gap within a slot or two, so keep them then.
+            tracing::info!(target: "gpa_cache", slot, since, "indexer healthy again; dropping the fed queries");
             count_reset("health_restored");
             inner.remove_fed_queries();
         }
@@ -1311,7 +1314,7 @@ mod tests {
     }
 
     #[test]
-    fn health_restored_drops_the_fed_queries() {
+    fn a_short_health_flap_keeps_the_fed_queries() {
         let feed = feed();
         let q = query(CommitmentLevel::Confirmed, vec![]);
         install(&feed, &q, 100, &[]);
@@ -1321,6 +1324,23 @@ mod tests {
         assert!(cached(&feed, &q).is_some());
         feed.on_block(&block(102, 101, vec![]));
         confirm(&feed, 102);
+        let entry = cached(&feed, &q).unwrap();
+        assert!(entry.slot == 102 && entry.sorted.is_some());
+    }
+
+    #[test]
+    fn a_long_unhealthy_window_drops_the_fed_queries() {
+        let feed = feed();
+        let q = query(CommitmentLevel::Confirmed, vec![]);
+        install(&feed, &q, 100, &[]);
+        confirm(&feed, 100);
+        feed.on_block(&block(101, 100, vec![]));
+        feed.on_confirmed(101, Some("h101"), false);
+        let last = 101 + MAX_PENDING_SLOTS as u64 + 1;
+        for s in 102..=last {
+            feed.on_block(&block(s, s - 1, vec![]));
+        }
+        confirm(&feed, last);
         assert!(cached(&feed, &q).is_none());
         assert_eq!(inner(&feed).cache_read().size, 0);
     }
