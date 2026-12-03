@@ -183,6 +183,15 @@ lazy_static::lazy_static! {
         ),
         &["method", "encoding", "source"],
     ).unwrap();
+    /// Percent of a processed read's keys answered from the blocks (live or closed), by `method`.
+    pub static ref CLOUDBREAK_API_PROCESSED_READ_MEMORY_PERCENT: HistogramVec = HistogramVec::new(
+        HistogramOpts::new(
+            "cloudbreak_api_processed_read_memory_percent",
+            "Percent of the keys of a processed read answered from the blocks, labelled by method"
+        )
+        .buckets(vec![0.0, 1.0, 5.0, 10.0, 25.0, 50.0, 75.0, 90.0, 95.0, 99.0, 100.0]),
+        &["method"],
+    ).unwrap();
     /// Queries accepted for caching that are queued on, or running on, the
     /// blocking pool. Expected to sit near 0; a sustained value means insertion
     /// is falling behind the requests producing it, which delays entries becoming
@@ -384,6 +393,7 @@ pub fn setup_metrics(config: &ApiConfig) -> anyhow::Result<()> {
         if config.processed_accounts_enabled() {
             register!(CLOUDBREAK_API_PROCESSED_REQUESTS_TOTAL);
             register!(CLOUDBREAK_API_PROCESSED_READS_TOTAL);
+            register!(CLOUDBREAK_API_PROCESSED_READ_MEMORY_PERCENT);
             register!(PROCESSED_CONFIRM_LATENCY_MS);
         }
 

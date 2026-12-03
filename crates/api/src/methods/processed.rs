@@ -293,6 +293,12 @@ pub(crate) async fn read_accounts(
         let mints_from_postgres = with_mint
             && resolve_mints(state, conn, blocks, &mut accounts, &in_blocks).await?;
         count_processed_read(what, with_mint, !unknown.is_empty() || mints_from_postgres);
+        if !keys.is_empty() {
+            let from_memory = keys.len() - unknown.len();
+            metrics::CLOUDBREAK_API_PROCESSED_READ_MEMORY_PERCENT
+                .with_label_values(&[what])
+                .observe(from_memory as f64 * 100.0 / keys.len() as f64);
+        }
     }
     Ok(accounts)
 }
