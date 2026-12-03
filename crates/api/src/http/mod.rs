@@ -6,6 +6,7 @@
 use crate::error::RpcError;
 use crate::http::server::HttpHandlerResponse;
 use crate::http::server::ResponseBody;
+use crate::metrics;
 use crate::modules::bandwidth;
 use crate::modules::big_mint_scans::BigMintScans;
 use crate::modules::cache::GpaProcessor;
@@ -244,7 +245,9 @@ impl CloudbreakRpcState {
     /// bound acquires it before it reads the bound.
     pub async fn acquire(&self) -> Result<PoolConnection<Postgres>, RpcError> {
         let pool = self.database.get_postgres_connection_pool();
-        timeout(self.queries_timeout, pool.acquire())
+        let pool_state = if pool.num_idle() > 0 { "idle" } else { "empty" };
+        let started = Instant::now();
+        let conn = timeout(self.queries_timeout, pool.acquire())
             .instrument(tracing::info_span!("db_acquire"))
             .await
             .map_err(|_elapsed| {
@@ -254,7 +257,11 @@ impl CloudbreakRpcState {
             .map_err(|e| {
                 tracing::error!("connection acquire error: {e}");
                 RpcError::InternalError
-            })
+            })?;
+        metrics::CLOUDBREAK_API_DB_ACQUIRE_US
+            .with_label_values(&[pool_state])
+            .observe(started.elapsed().as_micros() as f64);
+        Ok(conn)
     }
 
     /// Like [`Self::latest_slot_and_block_time`], but reads the `slots` row on `conn`.
