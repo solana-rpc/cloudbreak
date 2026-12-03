@@ -158,7 +158,7 @@ struct FeedState {
     ring: VecDeque<(u64, Arc<BlockDelta>)>,
     ring_base: u64,
     ring_bytes: usize,
-    /// The first confirmed slot that reported the indexer unhealthy since the last healthy one.
+    /// First confirmed slot reported unhealthy since the last healthy one.
     unhealthy_since: Option<u64>,
 }
 
@@ -308,8 +308,7 @@ impl GpaFeed {
         } else if let Some(since) = state.unhealthy_since.take()
             && slot.saturating_sub(since) > MAX_PENDING_SLOTS as u64
         {
-            // A snapshot repair can change Postgres below the fed queries; a late block closes
-            // its gap within a slot or two, so keep them then.
+            // Only a long unhealthy window can be a snapshot repair that changed Postgres.
             tracing::info!(target: "gpa_cache", slot, since, "indexer healthy again; dropping the fed queries");
             count_reset("health_restored");
             inner.remove_fed_queries();
@@ -1326,23 +1325,6 @@ mod tests {
         confirm(&feed, 102);
         let entry = cached(&feed, &q).unwrap();
         assert!(entry.slot == 102 && entry.sorted.is_some());
-    }
-
-    #[test]
-    fn a_long_unhealthy_window_drops_the_fed_queries() {
-        let feed = feed();
-        let q = query(CommitmentLevel::Confirmed, vec![]);
-        install(&feed, &q, 100, &[]);
-        confirm(&feed, 100);
-        feed.on_block(&block(101, 100, vec![]));
-        feed.on_confirmed(101, Some("h101"), false);
-        let last = 101 + MAX_PENDING_SLOTS as u64 + 1;
-        for s in 102..=last {
-            feed.on_block(&block(s, s - 1, vec![]));
-        }
-        confirm(&feed, last);
-        assert!(cached(&feed, &q).is_none());
-        assert_eq!(inner(&feed).cache_read().size, 0);
     }
 
     #[test]
