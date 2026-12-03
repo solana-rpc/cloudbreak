@@ -426,6 +426,13 @@ pub struct IndexConfig {
         default = "IndexConfig::default_cleanup_interval_slots"
     )]
     pub cleanup_interval_slots: u64,
+    /// Newest finalized slots no cleanup drain takes. An API read whose slot bound lags the
+    /// finalized slot by up to this many slots still finds the versions they supersede.
+    #[serde(
+        rename = "cleanup-delay-slots",
+        default = "IndexConfig::default_cleanup_delay_slots"
+    )]
+    pub cleanup_delay_slots: u64,
     /// Keys per cleanup statement. Bounds how long one DELETE holds its row locks.
     #[serde(
         rename = "cleanup-batch-size",
@@ -574,6 +581,10 @@ impl IndexConfig {
     }
 
     const fn default_cleanup_interval_slots() -> u64 {
+        1
+    }
+
+    const fn default_cleanup_delay_slots() -> u64 {
         1
     }
 

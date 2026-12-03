@@ -28,7 +28,8 @@
 //! # Always on
 //!
 //! There is no enable flag. A node without cleanup fills its disk and slows every latest-version
-//! read. `cleanup-interval-slots` and `cleanup-batch-size` are the only knobs. This deviates from
+//! read. `cleanup-interval-slots`, `cleanup-delay-slots` and `cleanup-batch-size` are the only
+//! knobs. This deviates from
 //! `docs/feature-guideline.md` rules 2 and 5 deliberately.
 //!
 //! # Where this lives
@@ -70,10 +71,11 @@ pub struct CleanupHandle {
 
 impl CleanupHandle {
     /// `interval_slots` is clamped to at least 1, so a zero in config drains every slot.
-    pub fn new(interval_slots: u64) -> Self {
+    /// The newest `delay_slots` queued slots stay out of every drain.
+    pub fn new(interval_slots: u64, delay_slots: u64) -> Self {
         Self {
             shared: Arc::new(Shared {
-                pending: Mutex::new(Pending::new(interval_slots.max(1))),
+                pending: Mutex::new(Pending::new(interval_slots.max(1), delay_slots)),
                 work_available: Notify::new(),
             }),
         }
@@ -138,7 +140,7 @@ mod tests {
 
     #[test]
     fn a_zero_interval_drains_every_slot() {
-        let handle = CleanupHandle::new(0);
+        let handle = CleanupHandle::new(0, 0);
         handle.enqueue(100, &[(routed(1, 1), 100)]);
         assert!(!handle.is_quiescent());
     }
