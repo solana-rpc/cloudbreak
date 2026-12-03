@@ -12,7 +12,8 @@ use cloudbreak_core::metrics::{
 };
 use hyper::StatusCode;
 use prometheus::{
-    HistogramOpts, HistogramVec, IntCounterVec, IntGauge, IntGaugeVec, Opts, Registry, TextEncoder,
+    Histogram, HistogramOpts, HistogramVec, IntCounter, IntCounterVec, IntGauge, IntGaugeVec, Opts,
+    Registry, TextEncoder,
 };
 use sea_orm::DatabaseConnection;
 use std::{
@@ -277,6 +278,141 @@ pub static CLOUDBREAK_GPA_CACHE_FINALIZE_SKIPPED_TOTAL: LazyLock<IntCounterVec> 
         .unwrap()
     });
 
+/// Time to apply one published slot to the gRPC-fed gPA queries, in microseconds.
+pub static CLOUDBREAK_GPA_CACHE_FEED_UPDATE_DURATION_US: LazyLock<HistogramVec> = LazyLock::new(
+    || {
+        HistogramVec::new(
+        HistogramOpts::new(
+            "cloudbreak_gpa_cache_feed_update_duration_us",
+            "Time to bring the gRPC-fed gPA cache queries to a published slot, in microseconds, by commitment"
+        )
+        .buckets(vec![
+            10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1_000.0, 2_500.0, 5_000.0, 10_000.0, 25_000.0,
+            50_000.0, 100_000.0, 250_000.0, 500_000.0, 1_000_000.0,
+        ]),
+        &["commitment"],
+    )
+    .unwrap()
+    },
+);
+
+/// Phases of one feed update, by commitment; `gate` is the whole wait the slot syncronizer adds.
+pub static CLOUDBREAK_GPA_CACHE_FEED_UPDATE_PHASE_DURATION_US: LazyLock<HistogramVec> =
+    LazyLock::new(|| {
+        HistogramVec::new(
+        HistogramOpts::new(
+            "cloudbreak_gpa_cache_feed_update_phase_duration_us",
+            "Time per phase of one gRPC-fed gPA cache update, in microseconds, by commitment and phase"
+        )
+        .buckets(vec![
+            1.0, 2.5, 5.0, 10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1_000.0, 2_500.0, 5_000.0,
+            10_000.0, 25_000.0, 50_000.0, 100_000.0,
+        ]),
+        &["commitment", "phase"],
+    )
+    .unwrap()
+    });
+
+/// Accounts the gRPC feed updates re-encoded, by commitment.
+pub static CLOUDBREAK_GPA_CACHE_FEED_ENCODED_ACCOUNTS_TOTAL: LazyLock<IntCounterVec> =
+    LazyLock::new(|| {
+        IntCounterVec::new(
+            Opts::new(
+                "cloudbreak_gpa_cache_feed_encoded_accounts_total",
+                "Accounts re-encoded by the gRPC-fed gPA cache updates, by commitment",
+            ),
+            &["commitment"],
+        )
+        .unwrap()
+    });
+
+/// Per-query results of the gRPC feed updates: `updated`, `too_old` (the ring does not reach the query slot), `dropped` (encoding failed).
+pub static CLOUDBREAK_GPA_CACHE_FEED_QUERY_UPDATES_TOTAL: LazyLock<IntCounterVec> =
+    LazyLock::new(|| {
+        IntCounterVec::new(
+            Opts::new(
+                "cloudbreak_gpa_cache_feed_query_updates_total",
+                "gRPC-fed gPA cache query updates, by commitment and result",
+            ),
+            &["commitment", "result"],
+        )
+        .unwrap()
+    });
+
+/// gPAs for a fed owner: `memory`, `memory_late` (below the published slot), `not_cached`, `not_fed`, `behind`.
+pub static CLOUDBREAK_GPA_CACHE_FEED_REQUESTS_TOTAL: LazyLock<IntCounterVec> =
+    LazyLock::new(|| {
+        IntCounterVec::new(
+            Opts::new(
+                "cloudbreak_gpa_cache_feed_requests_total",
+                "gPA requests for a gRPC-fed owner, by result",
+            ),
+            &["result"],
+        )
+        .unwrap()
+    });
+
+/// Feed resets: `grpc_late` (too many confirmed slots wait for gRPC), `chain_broken` or `health_restored`.
+pub static CLOUDBREAK_GPA_CACHE_FEED_RESETS_TOTAL: LazyLock<IntCounterVec> = LazyLock::new(|| {
+    IntCounterVec::new(
+        Opts::new(
+            "cloudbreak_gpa_cache_feed_resets_total",
+            "gRPC-fed gPA cache resets, by reason",
+        ),
+        &["reason"],
+    )
+    .unwrap()
+});
+
+/// Confirmed slots Postgres reported before the API gRPC feed delivered their blocks.
+pub static CLOUDBREAK_GPA_CACHE_FEED_PG_FIRST_TOTAL: LazyLock<IntCounter> = LazyLock::new(|| {
+    IntCounter::new(
+        "cloudbreak_gpa_cache_feed_pg_first_total",
+        "Confirmed slots Postgres reported before the gRPC-fed gPA cache had their blocks",
+    )
+    .unwrap()
+});
+
+/// At each `pg_first` slot: the confirmed slots then waiting for gRPC blocks, this one included.
+pub static CLOUDBREAK_GPA_CACHE_FEED_PG_FIRST_DEPTH: LazyLock<Histogram> = LazyLock::new(|| {
+    Histogram::with_opts(
+        HistogramOpts::new(
+            "cloudbreak_gpa_cache_feed_pg_first_depth",
+            "Confirmed slots waiting for their gRPC blocks when Postgres reports one more",
+        )
+        .buckets(vec![1.0, 2.0, 3.0, 4.0, 6.0, 8.0, 16.0, 32.0]),
+    )
+    .unwrap()
+});
+
+/// Time between a confirmed slot's gRPC block and its Postgres confirmation, by which came `first`.
+pub static CLOUDBREAK_GPA_CACHE_FEED_GRPC_PG_GAP_US: LazyLock<HistogramVec> = LazyLock::new(|| {
+    HistogramVec::new(
+        HistogramOpts::new(
+            "cloudbreak_gpa_cache_feed_grpc_pg_gap_us",
+            "Time between the gRPC block of a confirmed slot and its Postgres confirmation, in microseconds, by which came first"
+        )
+        .buckets(vec![
+            100.0, 250.0, 500.0, 1_000.0, 2_500.0, 5_000.0, 10_000.0, 25_000.0, 50_000.0,
+            100_000.0, 250_000.0, 500_000.0, 1_000_000.0, 2_500_000.0, 5_000_000.0, 10_000_000.0,
+        ]),
+        &["first"],
+    )
+    .unwrap()
+});
+
+/// Held by the gRPC feed: `buffer` and `ring` blocks, and `pending` confirmed slots waiting for gRPC.
+pub static CLOUDBREAK_GPA_CACHE_FEED_BLOCKS: LazyLock<IntGaugeVec> = LazyLock::new(|| {
+    IntGaugeVec::new(
+        Opts::new(
+            "cloudbreak_gpa_cache_feed_blocks",
+            "Blocks held by the gRPC-fed gPA cache, by kind",
+        ),
+        &["kind"],
+    )
+    .unwrap()
+});
+
 /// Tracks a GPA cache insertion while it is queued on, or running on, the
 /// blocking pool. Follows the same guard pattern as [`InFlightRequestGuard`] so
 /// the gauges are corrected even if the job panics.
@@ -384,6 +520,16 @@ pub fn setup_metrics(config: &ApiConfig) -> anyhow::Result<()> {
         register!(CLOUDBREAK_GPA_CACHE_FINALIZE_INFLIGHT_BYTES);
         register!(CLOUDBREAK_GPA_CACHE_FINALIZE_SKIPPED_TOTAL);
         register!(CLOUDBREAK_GPA_CACHE_SKIPPED_TOTAL);
+        register!(CLOUDBREAK_GPA_CACHE_FEED_UPDATE_DURATION_US);
+        register!(CLOUDBREAK_GPA_CACHE_FEED_UPDATE_PHASE_DURATION_US);
+        register!(CLOUDBREAK_GPA_CACHE_FEED_ENCODED_ACCOUNTS_TOTAL);
+        register!(CLOUDBREAK_GPA_CACHE_FEED_QUERY_UPDATES_TOTAL);
+        register!(CLOUDBREAK_GPA_CACHE_FEED_REQUESTS_TOTAL);
+        register!(CLOUDBREAK_GPA_CACHE_FEED_RESETS_TOTAL);
+        register!(CLOUDBREAK_GPA_CACHE_FEED_PG_FIRST_TOTAL);
+        register!(CLOUDBREAK_GPA_CACHE_FEED_PG_FIRST_DEPTH);
+        register!(CLOUDBREAK_GPA_CACHE_FEED_GRPC_PG_GAP_US);
+        register!(CLOUDBREAK_GPA_CACHE_FEED_BLOCKS);
 
         // Per-client-IP egress bandwidth (peak gauge + throughput histogram).
         // Optional, off by default: registers its collectors and starts the 1s
