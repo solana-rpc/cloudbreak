@@ -4,7 +4,7 @@
  */
 
 use sea_orm::sqlx::Row;
-use sea_orm::sqlx::{self};
+use sea_orm::sqlx::{self, Executor};
 use solana_account_decoder::parse_token::token_amount_to_ui_amount_v3;
 use solana_commitment_config::{CommitmentConfig, CommitmentLevel};
 use solana_pubkey::Pubkey;
@@ -40,7 +40,11 @@ pub async fn get_token_largest_accounts(
         .transpose()?
         .unwrap_or(CommitmentLevel::Finalized);
 
-    let (latest_slot, block_time) = state.latest_slot_and_block_time(commitment).await?;
+    // Acquire before the bound is read: no await then falls between the bound and the query.
+    let mut conn = state.acquire().await?;
+    let (latest_slot, block_time) = state
+        .latest_slot_and_block_time_on(commitment, &mut conn)
+        .await?;
 
     let mint_sql = include_str!("../db/getAccountInfo.sql");
     let mint_hex = format!("'\\x{}'::bytea", hex::encode(pubkey.as_ref()));
@@ -50,11 +54,9 @@ pub async fn get_token_largest_accounts(
 
     tracing::debug!(target: "get_token_mint_sql", "## sql: {}", mint_sql);
 
-    let pool = state.database.get_postgres_connection_pool();
     let mint_rows = timeout(state.queries_timeout, async {
         let span = tracing::info_span!("get_token_mint_db");
-        sqlx::raw_sql(&mint_sql)
-            .fetch_all(pool)
+        conn.fetch_all(sqlx::raw_sql(&mint_sql))
             .instrument(span)
             .await
     })
@@ -99,7 +101,7 @@ pub async fn get_token_largest_accounts(
 
     // Record presence is the tracked-mints signal: the indexer persists a record
     // for exactly the mints it tracks, so an absent record means "not tracked".
-    let Some(rows) = fetch_largest_record(state, &pubkey, latest_slot).await? else {
+    let Some(rows) = fetch_largest_record(state, &mut conn, &pubkey, latest_slot).await? else {
         return Err(RpcError::KeyExcludedFromSecondaryIndex {
             key: pubkey.to_string(),
         });
