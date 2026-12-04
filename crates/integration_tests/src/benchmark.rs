@@ -441,7 +441,11 @@ async fn process_request(
     });
     let db_probe_ctx_ref = db_probe_ctx.as_ref();
 
-    // Comparison-disabled path keeps the legacy one-sided behavior (just rpc1).
+    // `ratio` is the share of requests also sent to rpc2. Every other request goes to rpc1 alone,
+    // the same as with comparison disabled.
+    let comparison_config = comparison_config
+        .as_ref()
+        .filter(|c| rand::random::<f64>() <= c.ratio);
     let Some(comparison_config) = comparison_config else {
         let (json, duration) =
             utils::send_rpc_request(client, rpc1, request, Some(bw_meter)).await?;
@@ -464,10 +468,6 @@ async fn process_request(
     let rpc2 = rpc2
         .as_ref()
         .expect("rpc2 is not present with the comparison config set");
-
-    if rand::random::<f64>() > comparison_config.ratio {
-        return Ok(());
-    }
 
     // Pre-schedule the retry if `retry_after_ms` is configured. The retry must
     // fire exactly that many ms after the *original* was sent, regardless of
