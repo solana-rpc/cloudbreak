@@ -21,6 +21,7 @@ use std::{
     time::Duration,
 };
 use tokio::sync::mpsc::Receiver;
+use tokio::time::{Instant, timeout_at};
 use yellowstone_grpc_proto::{
     geyser::{CommitmentLevel, SlotStatus, SubscribeUpdate, subscribe_update::UpdateOneof},
     prelude::UnixTimestamp,
@@ -292,7 +293,23 @@ async fn main_loop(
     config: IndexConfig,
     hash_checker_state: Option<HashCheckerState>,
 ) {
-    while let Some(update) = buffer_channel_rx.recv().await {
+    // A block whose parent is missing waits up to 1 s with every later update behind it,
+    // so a late parent is written first. After that the gap check handles it as before.
+    let mut held: Vec<SubscribeUpdate> = Vec::new();
+    let mut waiting: Option<(u64, Instant)> = None; // missing parent slot, deadline
+    loop {
+        let next = match waiting {
+            None => Ok(buffer_channel_rx.recv().await),
+            Some((_, deadline)) => timeout_at(deadline, buffer_channel_rx.recv()).await,
+        };
+        let Ok(next) = next else {
+            waiting = None;
+            for update in held.drain(..) {
+                process_update(update, &indexer_state, &db, &config).await;
+            }
+            continue;
+        };
+        let Some(update) = next else { break };
         {
             let current_buffer_channel_rx_len = buffer_channel_rx.len();
             *indexer_state
@@ -314,7 +331,33 @@ async fn main_loop(
             }
         }
 
-        process_update(update, &indexer_state, &db, &config).await;
+        let block = match &update.update_oneof {
+            Some(UpdateOneof::Block(b)) => Some((b.slot, b.parent_slot)),
+            _ => None,
+        };
+        let last = *indexer_state
+            .self_healing_state
+            .last_slot_received
+            .lock()
+            .expect("Failed to lock last_slot_received");
+        match (block, waiting) {
+            (Some((slot, _)), Some((parent, _))) if slot == parent => {
+                waiting = None;
+                held.insert(0, update);
+            }
+            (Some((slot, parent)), None) if hash_checker_state.is_none() && parent > last => {
+                tracing::warn!("Holding slot {slot} until its parent {parent} arrives");
+                waiting = Some((parent, Instant::now() + Duration::from_secs(1)));
+                held.push(update);
+            }
+            _ => held.push(update),
+        }
+        if waiting.is_some() {
+            continue;
+        }
+        for update in held.drain(..) {
+            process_update(update, &indexer_state, &db, &config).await;
+        }
 
         if let Some(hc) = &hash_checker_state
             && hc.should_break()
