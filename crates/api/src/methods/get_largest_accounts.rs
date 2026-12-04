@@ -1,6 +1,7 @@
 use cloudbreak_core::modules::largest_accounts::{
     CIRCULATING_SENTINEL_MINT, NON_CIRCULATING_SENTINEL_MINT, SOL_SENTINEL_MINT, fetch_record,
 };
+use sea_orm::sqlx::PgConnection;
 use solana_commitment_config::CommitmentLevel;
 use solana_pubkey::Pubkey;
 use solana_rpc_client_api::config::{RpcLargestAccountsConfig, RpcLargestAccountsFilter};
@@ -15,17 +16,18 @@ use crate::http::CloudbreakRpcState;
 use crate::methods::resolve_commitment;
 use crate::metrics;
 
-/// Reads the persisted top-N record for `mint` through the core read path,
+/// Reads the persisted top-N record for `mint` on `conn` through the core read path,
 /// under the API query timeout. `Ok(None)` when no record exists.
 pub async fn fetch_largest_record(
     state: &CloudbreakRpcState,
+    conn: &mut PgConnection,
     mint: &Pubkey,
     latest_slot: u64,
 ) -> Result<Option<Vec<(Pubkey, u64)>>, RpcError> {
     let span = tracing::info_span!("get_largest_accounts_record_db");
     timeout(
         state.queries_timeout,
-        fetch_record(&state.database, mint, latest_slot).instrument(span),
+        fetch_record(conn, mint, latest_slot).instrument(span),
     )
     .await
     .map_err(|_elapsed| {
@@ -60,9 +62,13 @@ pub async fn get_largest_accounts(
         .transpose()?
         .unwrap_or(CommitmentLevel::Finalized);
 
-    let (latest_slot, _block_time) = state.latest_slot_and_block_time(commitment).await?;
+    // Acquire before the bound is read: no await then falls between the bound and the query.
+    let mut conn = state.acquire().await?;
+    let (latest_slot, _block_time) = state
+        .latest_slot_and_block_time_on(commitment, &mut conn)
+        .await?;
 
-    let Some(rows) = fetch_largest_record(state, &sentinel, latest_slot).await? else {
+    let Some(rows) = fetch_largest_record(state, &mut conn, &sentinel, latest_slot).await? else {
         tracing::warn!("getLargestAccounts has no record at slot {}", latest_slot);
         return Err(state.node_unhealthy());
     };

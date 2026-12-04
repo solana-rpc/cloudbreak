@@ -56,7 +56,10 @@ pub fn spawn_largest_accounts_pruner(
         while finalized_slot_rx.changed().await.is_ok() {
             let finalized_slot = *finalized_slot_rx.borrow_and_update();
             if finalized_slot.saturating_sub(last_pruned_slot) >= prune_interval_slots {
-                prune_largest_accounts(&db, finalized_slot, &config).await;
+                // Prune `cleanup-delay-slots` behind, so an API read that lags the finalized
+                // slot still finds its record.
+                let prune_slot = finalized_slot.saturating_sub(config.cleanup_delay_slots);
+                prune_largest_accounts(&db, prune_slot, &config).await;
                 last_pruned_slot = finalized_slot;
             }
         }

@@ -170,6 +170,26 @@ pub static CLOUDBREAK_API_DB_POOL_CONNECTIONS: LazyLock<IntGaugeVec> = LazyLock:
     .unwrap()
 });
 
+/// Microseconds to acquire a pool connection, by `pool` state at the start: `idle`
+/// (a ping round trip to Postgres) or `empty` (a wait for a release).
+pub static CLOUDBREAK_API_DB_ACQUIRE_US: LazyLock<HistogramVec> = LazyLock::new(|| {
+    HistogramVec::new(
+        HistogramOpts::new(
+            "cloudbreak_api_db_acquire_us",
+            "Microseconds to acquire a Postgres pool connection, labelled by pool state at the start",
+        )
+        .buckets(vec![
+            5.0, 10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0, 90.0, 100.0, 125.0, 150.0, 175.0,
+            200.0, 250.0, 300.0, 350.0, 400.0, 450.0, 500.0, 600.0, 700.0, 800.0, 900.0, 1_000.0,
+            1_500.0, 2_000.0, 2_500.0, 3_000.0, 3_500.0, 4_000.0, 4_500.0, 5_000.0, 10_000.0,
+            20_000.0, 30_000.0, 40_000.0, 50_000.0, 60_000.0, 70_000.0, 80_000.0, 90_000.0,
+            100_000.0, 250_000.0, 500_000.0, 1_000_000.0, 5_000_000.0, 30_000_000.0,
+        ]),
+        &["pool"],
+    )
+    .unwrap()
+});
+
 /// Current size of the GPA cache in bytes.
 pub static CLOUDBREAK_GPA_CACHE_SIZE_BYTES: LazyLock<IntGauge> = LazyLock::new(|| {
     IntGauge::new(
@@ -229,6 +249,34 @@ pub static CLOUDBREAK_API_PROCESSED_REQUESTS_TOTAL: LazyLock<IntCounterVec> = La
     )
     .unwrap()
 });
+
+/// Account reads served from processed blocks, by `method`, `encoding` (`json_parsed` when
+/// mints are read) and `source`: `postgres` when an account or a mint reads Postgres.
+pub static CLOUDBREAK_API_PROCESSED_READS_TOTAL: LazyLock<IntCounterVec> = LazyLock::new(|| {
+    IntCounterVec::new(
+        Opts::new(
+            "cloudbreak_api_processed_reads_total",
+            "Account reads served from processed blocks, labelled by method, encoding and source",
+        ),
+        &["method", "encoding", "source"],
+    )
+    .unwrap()
+});
+
+/// Percent of a processed read's keys answered from the blocks (live or closed), by `method`.
+pub static CLOUDBREAK_API_PROCESSED_READ_MEMORY_PERCENT: LazyLock<HistogramVec> = LazyLock::new(
+    || {
+        HistogramVec::new(
+            HistogramOpts::new(
+                "cloudbreak_api_processed_read_memory_percent",
+                "Percent of the keys of a processed read answered from the blocks, labelled by method",
+            )
+            .buckets(vec![0.0, 1.0, 5.0, 10.0, 25.0, 50.0, 75.0, 90.0, 95.0, 99.0, 100.0]),
+            &["method"],
+        )
+        .unwrap()
+    },
+);
 /// Queries accepted for caching that are queued on, or running on, the
 /// blocking pool. Expected to sit near 0; a sustained value means insertion
 /// is falling behind the requests producing it, which delays entries becoming
@@ -413,6 +461,24 @@ pub static CLOUDBREAK_GPA_CACHE_FEED_BLOCKS: LazyLock<IntGaugeVec> = LazyLock::n
     .unwrap()
 });
 
+/// Microseconds from the `slots_notify` trigger to the slot syncronizer applying the row, by
+/// `commitment`. Wall clocks: with the API on another node than Postgres it includes their offset.
+pub static CLOUDBREAK_API_SLOT_NOTIFY_DELAY_US: LazyLock<HistogramVec> = LazyLock::new(|| {
+    HistogramVec::new(
+        HistogramOpts::new(
+            "cloudbreak_api_slot_notify_delay_us",
+            "Microseconds from the slots row write to the slot syncronizer applying it, labelled by commitment",
+        )
+        .buckets(vec![
+            5.0, 50.0, 100.0, 200.0, 300.0, 500.0, 750.0, 1_000.0, 1_500.0, 2_000.0, 3_000.0,
+            5_000.0, 7_500.0, 10_000.0, 20_000.0, 50_000.0, 100_000.0, 250_000.0, 500_000.0,
+            1_000_000.0,
+        ]),
+        &["commitment"],
+    )
+    .unwrap()
+});
+
 /// Tracks a GPA cache insertion while it is queued on, or running on, the
 /// blocking pool. Follows the same guard pattern as [`InFlightRequestGuard`] so
 /// the gauges are corrected even if the job panics.
@@ -512,6 +578,7 @@ pub fn setup_metrics(config: &ApiConfig) -> anyhow::Result<()> {
         register!(CLOUDBREAK_API_INFLIGHT_REQUESTS);
         register!(CLOUDBREAK_API_BATCH_REQUESTS);
         register!(CLOUDBREAK_API_DB_POOL_CONNECTIONS);
+        register!(CLOUDBREAK_API_DB_ACQUIRE_US);
         register!(CLOUDBREAK_GPA_CACHE_SIZE_BYTES);
         register!(CLOUDBREAK_GPA_CACHE_MAX_BYTES);
         register!(CLOUDBREAK_GPA_CACHE_EVICTIONS_TOTAL);
@@ -546,8 +613,14 @@ pub fn setup_metrics(config: &ApiConfig) -> anyhow::Result<()> {
             register!(GRPC_BUFFER_CHANNEL_SIZE_SENDER);
         }
 
+        if config.slot_syncronizer.enabled {
+            register!(CLOUDBREAK_API_SLOT_NOTIFY_DELAY_US);
+        }
+
         if config.processed_accounts_enabled() {
             register!(CLOUDBREAK_API_PROCESSED_REQUESTS_TOTAL);
+            register!(CLOUDBREAK_API_PROCESSED_READS_TOTAL);
+            register!(CLOUDBREAK_API_PROCESSED_READ_MEMORY_PERCENT);
             register!(PROCESSED_CONFIRM_LATENCY_MS);
         }
 
