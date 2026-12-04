@@ -16,7 +16,6 @@ use tracing::Instrument;
 
 use crate::error::RpcError;
 use crate::http::CloudbreakRpcState;
-use crate::methods::get_largest_accounts::fetch_largest_record;
 use crate::methods::resolve_commitment;
 use crate::{db_query, metrics};
 use cloudbreak_core::utils::token::{MintState, is_token_program};
@@ -99,11 +98,7 @@ pub async fn get_token_largest_accounts(
         });
     }
 
-    // A tracked mint answers from its persisted record; any other mint scans its token accounts.
-    let rows = match fetch_largest_record(state, &mut conn, &pubkey, latest_slot).await? {
-        Some(rows) => rows,
-        None => scan_holders(state, &mut conn, &mint_hex, latest_slot).await?,
-    };
+    let rows = top_holders(state, &mut conn, &mint_hex, latest_slot).await?;
 
     Ok(RpcResponse {
         context: RpcResponseContext {
@@ -120,8 +115,8 @@ pub async fn get_token_largest_accounts(
     })
 }
 
-/// The 20 largest live token accounts of a mint at or below `latest_slot`, read from Postgres.
-async fn scan_holders(
+/// The 20 largest live token accounts of a mint at or below `latest_slot`, from the amount indexes.
+async fn top_holders(
     state: &CloudbreakRpcState,
     conn: &mut PgConnection,
     mint_hex: &str,
@@ -140,7 +135,7 @@ async fn scan_holders(
     })
     .await
     .map_err(|_elapsed| {
-        tracing::error!("getTokenLargestAccounts holder scan timed out");
+        tracing::error!("getTokenLargestAccounts holder query timed out");
         RpcError::InternalError
     })?
     .map_err(|e| {
@@ -154,14 +149,9 @@ async fn scan_holders(
             let address_bytes: Vec<u8> = row.get("pubkey");
             let address =
                 Pubkey::try_from(address_bytes.as_slice()).map_err(|_| RpcError::InternalError)?;
-            let amount_bytes: Vec<u8> = row.get("amount");
-            let amount = u64::from_le_bytes(
-                amount_bytes
-                    .as_slice()
-                    .try_into()
-                    .map_err(|_| RpcError::InternalError)?,
-            );
-            Ok((address, amount))
+            // `token_amount_key` stores the u64 amount minus 2^63 as a bigint.
+            let amount_key: i64 = row.get("amount_key");
+            Ok((address, (amount_key as u64) ^ (1 << 63)))
         })
         .collect()
 }

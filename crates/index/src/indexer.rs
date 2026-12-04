@@ -9,7 +9,6 @@ use cloudbreak_core::{
     modules::{
         account_owner_map::AccountOwnerMap,
         grpc::subscribe_grpc_with_reconnection,
-        largest_accounts::{self, LargestAccountsTracker},
         mint_cache::MintCache,
         non_circulating::NonCirculatingTracker,
         supply::{self, SupplyTracker},
@@ -57,7 +56,6 @@ pub struct IndexerState {
     pub finalize_slot_buffer_size: Arc<Mutex<usize>>,
     /// Used to track the accounts owner
     pub accounts_owner_map: AccountOwnerMap,
-    pub largest_accounts: LargestAccountsTracker,
     pub non_circulating: NonCirculatingTracker,
     pub supply_tracker: SupplyTracker,
     /// Keeps the `mints` table for the API mint cache. No-op without `[mint-cache]`.
@@ -103,10 +101,6 @@ pub async fn run(config: &str) -> CloudbreakResult<()> {
         AccountOwnerMap::default()
     };
 
-    // Validates prerequisites and clears stale largest_accounts rows. Disabled
-    // tracker when neither largest-accounts section is enabled.
-    let largest_accounts = LargestAccountsTracker::from_config(&db, &config).await;
-
     // The non-circulating tracker keeps the stake map and the membership set
     // behind the getLargestAccounts class filter and the getSupply figures.
     let non_circulating = NonCirculatingTracker::from_config(&db, &config).await;
@@ -134,9 +128,7 @@ pub async fn run(config: &str) -> CloudbreakResult<()> {
     let updated_accounts_during_startup =
         UpdatedAccountsDuringStartup::new(snapshot_processing_state.clone(), health.clone());
 
-    let (prune_slot_tx, prune_slot_rx) = tokio::sync::watch::channel(0u64);
-    // No-op when neither largest-accounts section is enabled.
-    largest_accounts::spawn_largest_accounts_pruner(db.clone(), config.clone(), prune_slot_rx);
+    let (prune_slot_tx, _) = tokio::sync::watch::channel(0u64);
 
     // The cache sweeper wakes on each finalize-slot change and evicts stale
     // unpinned entries off the block path. No-op when supply is disabled.
@@ -180,7 +172,6 @@ pub async fn run(config: &str) -> CloudbreakResult<()> {
         updated_accounts_during_startup,
         finalize_slot_buffer_size: finalize_slot_buffer_size.clone(),
         accounts_owner_map,
-        largest_accounts,
         non_circulating,
         supply_tracker,
         mint_cache,

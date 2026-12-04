@@ -6,8 +6,8 @@
 use cloudbreak_core::{
     IndexConfig, SnapshotConfig,
     modules::{
-        account_owner_map::AccountOwnerMap, largest_accounts::LargestAccountsTracker,
-        mint_cache::MintCache, non_circulating::NonCirculatingTracker, supply::SupplyTracker,
+        account_owner_map::AccountOwnerMap, mint_cache::MintCache,
+        non_circulating::NonCirculatingTracker, supply::SupplyTracker,
     },
 };
 use std::sync::{Arc, Mutex};
@@ -40,7 +40,6 @@ pub async fn process_snapshot_if_needed(
     updated_accounts_during_startup: &UpdatedAccountsDuringStartup,
     finalize_slot_buffer_size: Arc<Mutex<usize>>,
     accounts_owner_map: AccountOwnerMap,
-    largest_accounts: LargestAccountsTracker,
     non_circulating: NonCirculatingTracker,
     supply_tracker: SupplyTracker,
     mint_cache: MintCache,
@@ -91,7 +90,6 @@ pub async fn process_snapshot_if_needed(
             Some(metrics::METRICS_REGISTRY.clone()),
             Some(finalize_slot_buffer_size.clone()),
             accounts_owner_map,
-            largest_accounts,
             non_circulating,
             supply_tracker,
             mint_cache,

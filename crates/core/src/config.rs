@@ -416,8 +416,8 @@ pub struct IndexConfig {
     /// partitioning off, a snapshot section, and an empty programs filter.
     #[serde(default)]
     pub supply: Option<SupplyConfig>,
-    /// The indexer maintains the `getLargestAccounts` sentinel tops when this
-    /// section is present with `enabled = true`.
+    /// `getLargestAccounts` filters need the non-circulating member list. This section, present
+    /// with `enabled = true`, turns the non-circulating tracker on.
     #[serde(rename = "largest-accounts")]
     pub largest_accounts: Option<LargestAccountsConfig>,
     /// Finalized slots between cleanup drains. 1 drains every slot.
@@ -439,10 +439,6 @@ pub struct IndexConfig {
         default = "IndexConfig::default_cleanup_batch_size"
     )]
     pub cleanup_batch_size: usize,
-    /// The indexer maintains per-mint `getTokenLargestAccounts` tops when this
-    /// section is present with `enabled = true`.
-    #[serde(rename = "token-largest-accounts")]
-    pub token_largest_accounts: Option<TokenLargestAccountsConfig>,
     /// The indexer keeps the `mints` table and its in-memory copy when this section is present
     /// with `enabled = true`. Requires `[snapshot]` and both token programs indexed.
     #[serde(rename = "mint-cache")]
@@ -497,59 +493,14 @@ impl SupplyConfig {
     }
 }
 
-/// `[largest-accounts]` (getLargestAccounts): enables the
-/// SOL/circulating/non-circulating sentinel tops.
+/// `[largest-accounts]` (getLargestAccounts): keeps the non-circulating member list that the
+/// `circulating` and `nonCirculating` filters read.
 #[derive(Deserialize, Debug, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct LargestAccountsConfig {
     /// Master switch; the section is inert unless `enabled = true`.
     #[serde(default)]
     pub enabled: bool,
-    /// In-memory holders kept per sentinel top; only the top 20 are persisted,
-    /// the surplus absorbs evictions.
-    #[serde(
-        rename = "accounts-per-mint",
-        default = "default_largest_accounts_per_mint"
-    )]
-    pub accounts_per_mint: usize,
-    #[serde(
-        rename = "prune-interval-slots",
-        default = "default_largest_prune_interval_slots"
-    )]
-    pub prune_interval_slots: u64,
-}
-
-/// `[token-largest-accounts]` (getTokenLargestAccounts): enables a per-mint
-/// top for each mint in `tracked-mints`.
-#[derive(Deserialize, Debug, Clone)]
-#[serde(deny_unknown_fields)]
-pub struct TokenLargestAccountsConfig {
-    /// Master switch; the section is inert unless `enabled = true`.
-    #[serde(default)]
-    pub enabled: bool,
-    /// Mint addresses to track.
-    #[serde(rename = "tracked-mints", default)]
-    pub tracked_mints: Vec<PubkeyDef>,
-    /// In-memory holders kept per mint; only the top 20 are persisted, the
-    /// surplus absorbs evictions.
-    #[serde(
-        rename = "accounts-per-mint",
-        default = "default_largest_accounts_per_mint"
-    )]
-    pub accounts_per_mint: usize,
-    #[serde(
-        rename = "prune-interval-slots",
-        default = "default_largest_prune_interval_slots"
-    )]
-    pub prune_interval_slots: u64,
-}
-
-const fn default_largest_accounts_per_mint() -> usize {
-    100
-}
-
-const fn default_largest_prune_interval_slots() -> u64 {
-    20
 }
 
 #[derive(Deserialize, Debug, Clone)]
@@ -590,24 +541,6 @@ impl IndexConfig {
 
     const fn default_cleanup_batch_size() -> usize {
         500
-    }
-
-    /// Smallest configured prune interval among the enabled largest-accounts
-    /// sections; `None` when neither section is enabled.
-    pub fn largest_accounts_prune_interval_slots(&self) -> Option<u64> {
-        [
-            self.largest_accounts
-                .as_ref()
-                .filter(|config| config.enabled)
-                .map(|config| config.prune_interval_slots),
-            self.token_largest_accounts
-                .as_ref()
-                .filter(|config| config.enabled)
-                .map(|config| config.prune_interval_slots),
-        ]
-        .into_iter()
-        .flatten()
-        .min()
     }
 
     pub fn supply_enabled(&self) -> bool {
@@ -814,14 +747,12 @@ pub struct ApiConfig {
     /// `[supply]` section.
     #[serde(default)]
     pub supply: Option<MethodSection>,
-    /// The API serves `getLargestAccounts` when this section is present with
-    /// `enabled = true`. Must match the indexer's `[largest-accounts]` state
-    /// (the nodes are co-deployed).
+    /// The API serves `getLargestAccounts` when this section is present with `enabled = true`.
+    /// Fast only with the `lamports` indexes. The filters need the indexer's `[largest-accounts]`.
     #[serde(rename = "largest-accounts", default)]
     pub largest_accounts: Option<MethodSection>,
-    /// The API serves `getTokenLargestAccounts` when this section is present
-    /// with `enabled = true`. Must match the indexer's
-    /// `[token-largest-accounts]` state.
+    /// The API serves `getTokenLargestAccounts` when this section is present with
+    /// `enabled = true`. Fast only with the `token_mint_amount` indexes.
     #[serde(rename = "token-largest-accounts", default)]
     pub token_largest_accounts: Option<MethodSection>,
     /// The API gRPC feed: blocks with accounts at processed commitment. Required by
