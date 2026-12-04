@@ -35,7 +35,7 @@ programs-for-list-partition = []
 #
 # `idx_accounts_pubkey` is a USING HASH index — it's opt-in because the composite B-tree
 # `idx_accounts_pubkey_slot` covers the same access pattern and supports ordering / range scans.
-# All other indexes default to true.
+# `idx_accounts_token_mint_amount` is opt-in too. All other indexes default to true.
 #
 # Indexes for the `snapshot_accounts` table live in cloudbreak.snapshot.toml's own [pg-indexes]
 # section, because they're created at snapshot ingest time by the snapshot crate (not here).
@@ -46,3 +46,4 @@ idx_accounts_pubkey_slot = true
 idx_accounts_token_mint = true
 idx_accounts_token_owner = true
 idx_accounts_token_delegate = true
+idx_accounts_token_mint_amount = false

@@ -1887,8 +1887,8 @@ impl Default for PgOwnerPartitionsConfig {
 
 /// Per-index enable/disable flags for the `accounts` table (created in migrations).
 ///
-/// All flags default to true except `idx_accounts_pubkey`, which is a `USING HASH` index and
-/// is opt-in.
+/// All flags default to true except `idx_accounts_pubkey`, which is a `USING HASH` index, and
+/// `idx_accounts_token_mint_amount`. Both are opt-in.
 #[derive(Deserialize, Debug, Clone)]
 pub struct MigrationPgIndexesConfig {
     #[serde(default)]
@@ -1901,6 +1901,8 @@ pub struct MigrationPgIndexesConfig {
     pub idx_accounts_token_owner: bool,
     #[serde(default = "default_true")]
     pub idx_accounts_token_delegate: bool,
+    #[serde(default)]
+    pub idx_accounts_token_mint_amount: bool,
 }
 
 impl Default for MigrationPgIndexesConfig {
@@ -1911,6 +1913,7 @@ impl Default for MigrationPgIndexesConfig {
             idx_accounts_token_mint: true,
             idx_accounts_token_owner: true,
             idx_accounts_token_delegate: true,
+            idx_accounts_token_mint_amount: false,
         }
     }
 }
@@ -1919,7 +1922,7 @@ impl Default for MigrationPgIndexesConfig {
 /// snapshot crate, after ingest).
 ///
 /// All flags default to true except `idx_snapshot_accounts_pubkey`, which is a `USING HASH`
-/// index and is opt-in.
+/// index, and `idx_snapshot_accounts_token_mint_amount`. Both are opt-in.
 #[derive(Deserialize, Debug, Clone)]
 pub struct SnapshotPgIndexesConfig {
     #[serde(default)]
@@ -1934,6 +1937,8 @@ pub struct SnapshotPgIndexesConfig {
     pub idx_snapshot_accounts_token_owner_mint: bool,
     #[serde(default = "default_true")]
     pub idx_snapshot_accounts_token_delegate: bool,
+    #[serde(default)]
+    pub idx_snapshot_accounts_token_mint_amount: bool,
 }
 
 impl Default for SnapshotPgIndexesConfig {
@@ -1945,6 +1950,7 @@ impl Default for SnapshotPgIndexesConfig {
             idx_snapshot_accounts_token_owner: true,
             idx_snapshot_accounts_token_owner_mint: true,
             idx_snapshot_accounts_token_delegate: true,
+            idx_snapshot_accounts_token_mint_amount: false,
         }
     }
 }

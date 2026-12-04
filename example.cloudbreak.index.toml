@@ -36,6 +36,7 @@ idx_snapshot_accounts_token_mint = true
 idx_snapshot_accounts_token_owner = true
 idx_snapshot_accounts_token_owner_mint = true
 idx_snapshot_accounts_token_delegate = true
+idx_snapshot_accounts_token_mint_amount = false
 
 # If this section is not present, the indexer will not download or process any snapshot
 [snapshot.tracker_endpoint]
