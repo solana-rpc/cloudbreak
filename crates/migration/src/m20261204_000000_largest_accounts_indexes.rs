@@ -4,7 +4,7 @@
  */
 
 //! Adds `token_amount_key`, the token amount as an order-preserving `bigint`, and the optional
-//! `idx_accounts_token_mint_amount` index that orders a mint's token accounts by amount.
+//! `accounts` indexes that order a mint's token accounts by amount and all accounts by lamports.
 
 use sea_orm_migration::prelude::*;
 
@@ -53,6 +53,14 @@ impl MigrationTrait for Migration {
                 )
                 .await?;
         }
+
+        if crate::migration_config().pg_indexes.idx_accounts_lamports {
+            connection
+                .execute_unprepared(
+                    "CREATE INDEX idx_accounts_lamports ON accounts (lamports DESC) WHERE lamports > 0;",
+                )
+                .await?;
+        }
         Ok(())
     }
 
@@ -63,6 +71,12 @@ impl MigrationTrait for Migration {
             .await?;
         connection
             .execute_unprepared("DROP INDEX IF EXISTS idx_snapshot_accounts_token_mint_amount;")
+            .await?;
+        connection
+            .execute_unprepared("DROP INDEX IF EXISTS idx_accounts_lamports;")
+            .await?;
+        connection
+            .execute_unprepared("DROP INDEX IF EXISTS idx_snapshot_accounts_lamports;")
             .await?;
         connection
             .execute_unprepared("DROP FUNCTION IF EXISTS token_amount_key(bytea);")

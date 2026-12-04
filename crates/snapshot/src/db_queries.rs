@@ -180,6 +180,15 @@ pub async fn create_database_indexes(
         tracing::info!(target: "create_database_indexes", "created idx_snapshot_accounts_token_mint_amount in {} seconds (total accumulated)", start_time.elapsed().as_secs_f64());
     }
 
+    if cfg.idx_snapshot_accounts_lamports {
+        // Every account with lamports, largest first.
+        db.execute_unprepared(
+            "CREATE INDEX idx_snapshot_accounts_lamports ON snapshot_accounts (lamports DESC) WHERE lamports > 0;",
+        )
+        .await?;
+        tracing::info!(target: "create_database_indexes", "created idx_snapshot_accounts_lamports in {} seconds (total accumulated)", start_time.elapsed().as_secs_f64());
+    }
+
     tracing::info!(target: "create_database_indexes", "finished creating database indexes in {} seconds", start_time.elapsed().as_secs_f64());
 
     Ok(())

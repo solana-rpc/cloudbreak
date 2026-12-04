@@ -63,6 +63,7 @@ Per-index toggles for the migration-time indexes on the `accounts` table. Each k
 | `idx_accounts_token_owner`    | `bool` | `true`  | Index on the SPL Token owner field (bytes 32..64 of `data`) and the program, so one program's query skips the other's rows.                                                       |
 | `idx_accounts_token_delegate` | `bool` | `true`  | Index on the SPL Token delegate field.                                                                                                                                            |
 | `idx_accounts_token_mint_amount` | `bool` | `false` | Index on `(token_mint, token_amount_key(data) DESC)`: a mint's token accounts, largest amount first. A migration creates `token_amount_key` whether or not this flag is set. `[snapshot.pg-indexes]` has the matching `idx_snapshot_accounts_token_mint_amount`. |
+| `idx_accounts_lamports` | `bool` | `false` | Index on `lamports DESC` for every account with lamports: all accounts, largest first. `[snapshot.pg-indexes]` has the matching `idx_snapshot_accounts_lamports`. |
 
 > Indexes for the `snapshot_accounts` table are created at snapshot-ingest time by the `snapshot` crate (not by migrations), so they live in `cloudbreak.snapshot.toml` (or under `[snapshot.pg-indexes]` of `cloudbreak.index.toml`) — not here. See [`example.cloudbreak.snapshot.toml`](../../example.cloudbreak.snapshot.toml).
 
