@@ -91,11 +91,13 @@ pub async fn save_block(
     // The stake map goes first so the trackers below see this block's membership.
     // Each returns empty when its feature is disabled.
     let stake_block = non_circulating.apply_block(slot, is_repaired, &block.accounts);
+    let largest_started = Instant::now();
     let largest_pending = largest_accounts.build_block_pending(
         &block.accounts,
         &non_circulating,
         &stake_block.expired,
     );
+    let largest_collect = largest_started.elapsed();
     let supply_pending = supply_tracker.build_block_pending(&block.accounts);
     mint_cache.indexer().on_block(
         db,
@@ -287,9 +289,19 @@ pub async fn save_block(
         )
         .await;
 
+    let largest_started = Instant::now();
     largest_accounts
         .commit_block(slot, largest_pending, db, &config)
         .await;
+    if largest_accounts.is_enabled() {
+        let total = largest_collect + largest_started.elapsed();
+        metrics::LARGEST_ACCOUNTS_BLOCK_MICROSECONDS
+            .with_label_values(&["collect"])
+            .observe(largest_collect.as_micros() as f64);
+        metrics::LARGEST_ACCOUNTS_BLOCK_MICROSECONDS
+            .with_label_values(&["total"])
+            .observe(total.as_micros() as f64);
+    }
     non_circulating
         .persist_block(&stake_block, db, &config)
         .await;

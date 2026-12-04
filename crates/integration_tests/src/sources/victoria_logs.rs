@@ -84,7 +84,7 @@ pub fn get_body_query(
             "query={time_filter}{own_filter}rpc_call:=\"getTokenSupply\" AND pool_dedicated:~\"liquid\" | limit {limit}"
         ),
         RequestType::GetTokenLargestAccounts => format!(
-            "query={time_filter}{own_filter}rpc_call:=\"getTokenLargestAccounts\" AND pool_dedicated:~\"liquid\" | limit {limit}"
+            "query={time_filter}{own_filter}rpc_call:=\"getTokenLargestAccounts\" AND pool_dedicated:=\"liquid\" | limit {limit}"
         ),
         RequestType::SimulateTransaction => format!(
             "query={time_filter}{own_filter}rpc_call:=\"simulateTransaction\"{simulate_pool_filter} AND body:* | limit {limit}"

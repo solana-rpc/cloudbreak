@@ -4,7 +4,7 @@
  */
 
 use sea_orm::sqlx::Row;
-use sea_orm::sqlx::{self, Executor};
+use sea_orm::sqlx::{self, Executor, PgConnection};
 use solana_account_decoder::parse_token::token_amount_to_ui_amount_v3;
 use solana_commitment_config::{CommitmentConfig, CommitmentLevel};
 use solana_pubkey::Pubkey;
@@ -99,12 +99,10 @@ pub async fn get_token_largest_accounts(
         });
     }
 
-    // Record presence is the tracked-mints signal: the indexer persists a record
-    // for exactly the mints it tracks, so an absent record means "not tracked".
-    let Some(rows) = fetch_largest_record(state, &mut conn, &pubkey, latest_slot).await? else {
-        return Err(RpcError::KeyExcludedFromSecondaryIndex {
-            key: pubkey.to_string(),
-        });
+    // A tracked mint answers from its persisted record; any other mint scans its token accounts.
+    let rows = match fetch_largest_record(state, &mut conn, &pubkey, latest_slot).await? {
+        Some(rows) => rows,
+        None => scan_holders(state, &mut conn, &mint_hex, latest_slot).await?,
     };
 
     Ok(RpcResponse {
@@ -120,4 +118,50 @@ pub async fn get_token_largest_accounts(
             })
             .collect(),
     })
+}
+
+/// The 20 largest live token accounts of a mint at or below `latest_slot`, read from Postgres.
+async fn scan_holders(
+    state: &CloudbreakRpcState,
+    conn: &mut PgConnection,
+    mint_hex: &str,
+    latest_slot: u64,
+) -> Result<Vec<(Pubkey, u64)>, RpcError> {
+    let sql = include_str!("../db/getTokenLargestAccounts.sql");
+    let sql = sql.replace("$1", mint_hex);
+    let sql = sql.replace("$2", &latest_slot.to_string());
+    let sql = db_query::add_trace_traceparent_to_query(&sql);
+
+    tracing::debug!(target: "get_token_largest_accounts_sql", "## sql: {}", sql);
+
+    let holder_rows = timeout(state.queries_timeout, async {
+        let span = tracing::info_span!("get_token_largest_accounts_db");
+        conn.fetch_all(sqlx::raw_sql(&sql)).instrument(span).await
+    })
+    .await
+    .map_err(|_elapsed| {
+        tracing::error!("getTokenLargestAccounts holder scan timed out");
+        RpcError::InternalError
+    })?
+    .map_err(|e| {
+        tracing::error!("Database query error: {}", e);
+        RpcError::InternalError
+    })?;
+
+    holder_rows
+        .iter()
+        .map(|row| {
+            let address_bytes: Vec<u8> = row.get("pubkey");
+            let address =
+                Pubkey::try_from(address_bytes.as_slice()).map_err(|_| RpcError::InternalError)?;
+            let amount_bytes: Vec<u8> = row.get("amount");
+            let amount = u64::from_le_bytes(
+                amount_bytes
+                    .as_slice()
+                    .try_into()
+                    .map_err(|_| RpcError::InternalError)?,
+            );
+            Ok((address, amount))
+        })
+        .collect()
 }

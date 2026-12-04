@@ -70,6 +70,50 @@ pub static LARGEST_ACCOUNTS_STALE_MINTS: LazyLock<IntGauge> = LazyLock::new(|| {
     .expect("Failed to create largest accounts stale mints gauge")
 });
 
+/// Per-block largest-accounts time in microseconds, inline in save_block, labelled
+/// `collect`, `apply` (in-memory tops), `persist` (record writes) and `total`.
+pub static LARGEST_ACCOUNTS_BLOCK_MICROSECONDS: LazyLock<HistogramVec> = LazyLock::new(|| {
+    HistogramVec::new(
+        HistogramOpts::new(
+            "cloudbreak_largest_accounts_block_microseconds",
+            "Per-block largest accounts time in microseconds",
+        )
+        .buckets(vec![
+            10.0,
+            25.0,
+            50.0,
+            100.0,
+            250.0,
+            500.0,
+            1_000.0,
+            2_500.0,
+            5_000.0,
+            10_000.0,
+            25_000.0,
+            50_000.0,
+            100_000.0,
+            250_000.0,
+            1_000_000.0,
+        ]),
+        &["stage"],
+    )
+    .expect("Failed to create largest accounts block histogram")
+});
+
+/// Background largest_accounts prune time in milliseconds.
+pub static LARGEST_ACCOUNTS_PRUNE_MILLISECONDS: LazyLock<Histogram> = LazyLock::new(|| {
+    Histogram::with_opts(
+        HistogramOpts::new(
+            "cloudbreak_largest_accounts_prune_milliseconds",
+            "Background largest accounts prune time in milliseconds",
+        )
+        .buckets(vec![
+            1.0, 5.0, 10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1_000.0, 2_500.0, 5_000.0, 10_000.0,
+        ]),
+    )
+    .expect("Failed to create largest accounts prune histogram")
+});
+
 /// Hot-accounts cache population, labelled `pinned` (by a write failure)
 /// and `hot` (unpinned).
 pub static SUPPLY_CACHE_ENTRIES: LazyLock<IntGaugeVec> = LazyLock::new(|| {

@@ -11,7 +11,7 @@ use sea_orm::{
 };
 use solana_pubkey::Pubkey;
 use std::collections::HashMap;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::time::timeout;
 
 pub async fn persist_records(db: &DatabaseConnection, records: &[MintRecord]) -> Result<(), DbErr> {
@@ -196,8 +196,16 @@ impl LargestAccountsTracker {
         if !self.is_enabled() {
             return;
         }
+        let started = Instant::now();
         let outcome = self.apply_block(slot, pending);
+        metrics::LARGEST_ACCOUNTS_BLOCK_MICROSECONDS
+            .with_label_values(&["apply"])
+            .observe(started.elapsed().as_micros() as f64);
+        let started = Instant::now();
         persist_largest_outcome(self, outcome, slot, db, config).await;
+        metrics::LARGEST_ACCOUNTS_BLOCK_MICROSECONDS
+            .with_label_values(&["persist"])
+            .observe(started.elapsed().as_micros() as f64);
     }
 }
 

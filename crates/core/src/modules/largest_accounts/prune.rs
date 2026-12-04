@@ -3,7 +3,7 @@
 use crate::IndexConfig;
 use crate::metrics;
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement, Value};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::watch;
 use tokio::time::timeout;
 
@@ -59,7 +59,10 @@ pub fn spawn_largest_accounts_pruner(
                 // Prune `cleanup-delay-slots` behind, so an API read that lags the finalized
                 // slot still finds its record.
                 let prune_slot = finalized_slot.saturating_sub(config.cleanup_delay_slots);
+                let started = Instant::now();
                 prune_largest_accounts(&db, prune_slot, &config).await;
+                metrics::LARGEST_ACCOUNTS_PRUNE_MILLISECONDS
+                    .observe(started.elapsed().as_secs_f64() * 1000.0);
                 last_pruned_slot = finalized_slot;
             }
         }

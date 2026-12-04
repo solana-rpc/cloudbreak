@@ -94,7 +94,8 @@ include = ["Stake11111111111111111111111111111111111111"]
 # accounts-per-mint = 100      # in-memory holders per top, of which the top 20 are persisted and served
 # prune-interval-slots = 20    # prune stale rows every N finalized slots, off the finalize critical path
 
-# GTLA: one persisted top per mint in tracked-mints. Prerequisites: the token
+# GTLA: one persisted top per mint in tracked-mints; the API scans Postgres for
+# any other mint, so track the large mints. Prerequisites: the token
 # programs (Tokenkeg / Token-2022) indexed, meaning [programs] unfiltered or an
 # include-list containing both, and the [snapshot] section. Does not need the
 # owner map or the non-circulating tracker.
