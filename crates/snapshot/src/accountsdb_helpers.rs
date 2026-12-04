@@ -6,7 +6,6 @@
 use std::collections::{HashMap, HashSet};
 
 use serde::Deserialize;
-use solana_accounts_db::blockhash_queue::BlockhashQueue;
 use solana_program::clock::{Epoch, Slot, UnixTimestamp};
 use solana_pubkey::Pubkey;
 use solana_serde::default_on_eof;
@@ -62,6 +61,32 @@ impl DeserializableVersionedEpochStakes {
     }
 }
 
+/// Mirror of solana-accounts-db's `blockhash_queue::HashInfo`, which derives only wincode.
+#[derive(Clone, Debug, Deserialize)]
+pub struct HashInfo {
+    pub fee_calculator: solana_fee_calculator::FeeCalculator,
+    pub hash_index: u64,
+    pub timestamp: u64,
+}
+
+/// Mirror of solana-accounts-db's `BlockhashQueue` with the same bincode layout.
+#[derive(Clone, Debug, Deserialize)]
+pub struct BlockhashQueue {
+    pub last_hash_index: u64,
+    pub last_hash: Option<solana_hash::Hash>,
+    pub hashes: HashMap<solana_hash::Hash, HashInfo>,
+    pub max_age: usize,
+}
+
+/// Mirror of solana-runtime's `serde_snapshot::types::UnusedRentCollector` (crate-private).
+#[derive(Clone, Debug, Deserialize)]
+pub struct UnusedRentCollector {
+    pub epoch: Epoch,
+    pub epoch_schedule: solana_epoch_schedule::EpochSchedule,
+    pub slots_per_year: f64,
+    pub rent: solana_program::rent::Rent,
+}
+
 // Serializable version of AccountStorageEntry for snapshot format
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize)]
 pub struct SerializableAccountStorageEntry {
@@ -101,7 +126,7 @@ pub struct DeserializableVersionedBank {
     pub _fee_calculator: solana_fee_calculator::FeeCalculator,
     pub fee_rate_governor: solana_fee_calculator::FeeRateGovernor,
     pub collected_rent: u64,
-    pub rent_collector: solana_runtime::rent_collector::RentCollector,
+    pub rent_collector: UnusedRentCollector,
     pub epoch_schedule: solana_epoch_schedule::EpochSchedule,
     pub inflation: solana_inflation::Inflation,
     pub stakes: DeserializableStakes<solana_stake_interface::state::Delegation>,

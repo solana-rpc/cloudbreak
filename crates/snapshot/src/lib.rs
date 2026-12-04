@@ -18,6 +18,7 @@ use cloudbreak_core::{
 use sea_orm::DatabaseConnection;
 use solana_accounts_db::accounts_file::AccountsFile;
 use std::{
+    ops::ControlFlow,
     path::PathBuf,
     sync::{Arc, Mutex},
 };
@@ -301,7 +302,7 @@ async fn process_downloaded_snapshot(
 
         account_file_workers.spawn(async move {
             let start_time = Instant::now();
-            let accounts = AccountsFile::new_for_startup(FileInfo::new_from_path(path)?)?;
+            let accounts = AccountsFile::open_append_vec(FileInfo::new_from_path(path)?)?;
 
             let elapsed = start_time.elapsed().as_micros();
             *total_accounts_files_opening_time_micros
@@ -317,6 +318,7 @@ async fn process_downloaded_snapshot(
             let mut offsets = Vec::new();
             accounts.scan_accounts_without_data(|offset, _| {
                 offsets.push(offset);
+                ControlFlow::Continue(())
             })?;
 
             // Fetch full account data for each offset
@@ -386,6 +388,7 @@ async fn process_downloaded_snapshot(
                             data: account.data.to_vec(),
                             write_version,
                             txn_signature: None,
+                            txn_index: None,
                         }),
                         slot: account_file_slot,
                         is_startup: true,
@@ -399,7 +402,7 @@ async fn process_downloaded_snapshot(
                     }
 
                     *accounts_count.lock().unwrap() += 1;
-                });
+                })?;
             }
             if !current_accounts_chunk.is_empty() {
                 all_accounts_chunks.push(current_accounts_chunk);
@@ -594,7 +597,7 @@ pub async fn process_downloaded_snapshot_with_gap_filling(
 
         let block_sender = block_sender.clone();
         account_file_workers.spawn(async move {
-            let accounts = AccountsFile::new_for_startup(FileInfo::new_from_path(path)?)?;
+            let accounts = AccountsFile::open_append_vec(FileInfo::new_from_path(path)?)?;
 
             let mut accounts_for_slot = Vec::new();
 
@@ -602,6 +605,7 @@ pub async fn process_downloaded_snapshot_with_gap_filling(
             let mut offsets = Vec::new();
             accounts.scan_accounts_without_data(|offset, _| {
                 offsets.push(offset);
+                ControlFlow::Continue(())
             })?;
 
             // Fetch full account data for each offset
@@ -625,12 +629,13 @@ pub async fn process_downloaded_snapshot_with_gap_filling(
                         data: account.data.to_vec(),
                         write_version,
                         txn_signature: None,
+                        txn_index: None,
                     };
 
                     accounts_for_slot.push(account_update);
 
                     *accounts_count.lock().unwrap() += 1;
-                });
+                })?;
             }
 
             let accounts_for_slot_len = accounts_for_slot.len();

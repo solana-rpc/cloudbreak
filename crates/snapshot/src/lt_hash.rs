@@ -14,6 +14,7 @@ use solana_lattice_hash::lt_hash::LtHash;
 use solana_pubkey::Pubkey;
 use std::{
     collections::{HashMap, HashSet},
+    ops::ControlFlow,
     path::Path,
 };
 
@@ -65,7 +66,7 @@ fn for_each_deduplicated_snapshot_account(
         }
 
         let accounts_file =
-            AccountsFile::new_for_startup(FileInfo::new_from_path(&file_data.path).map_err(
+            AccountsFile::open_append_vec(FileInfo::new_from_path(&file_data.path).map_err(
                 |e| anyhow::anyhow!("Failed to open account file {:?}: {:?}", file_data.path, e),
             )?)
             .map_err(|e| {
@@ -74,11 +75,14 @@ fn for_each_deduplicated_snapshot_account(
 
         let mut offsets = Vec::new();
         accounts_file
-            .scan_accounts_without_data(|offset, _| offsets.push(offset))
+            .scan_accounts_without_data(|offset, _| {
+                offsets.push(offset);
+                ControlFlow::Continue(())
+            })
             .map_err(|e| anyhow::anyhow!("Failed to scan account file: {:?}", e))?;
 
         for offset in offsets {
-            accounts_file.get_stored_account_callback(offset, |account| {
+            let read = accounts_file.get_stored_account_callback(offset, |account| {
                 if first_pass_filter
                     && !programs.is_program_selected(&Pubkey::from(account.owner.to_bytes()))
                 {
@@ -90,6 +94,7 @@ fn for_each_deduplicated_snapshot_account(
                     *entry = (file_data.slot, file_data.write_version);
                 }
             });
+            read.map_err(|e| anyhow::anyhow!("Failed to read account at {offset}: {e:?}"))?;
         }
     }
     println!(
@@ -108,7 +113,7 @@ fn for_each_deduplicated_snapshot_account(
         }
 
         let accounts_file =
-            AccountsFile::new_for_startup(FileInfo::new_from_path(&file_data.path).map_err(
+            AccountsFile::open_append_vec(FileInfo::new_from_path(&file_data.path).map_err(
                 |e| anyhow::anyhow!("Failed to open account file {:?}: {:?}", file_data.path, e),
             )?)
             .map_err(|e| {
@@ -117,11 +122,14 @@ fn for_each_deduplicated_snapshot_account(
 
         let mut offsets = Vec::new();
         accounts_file
-            .scan_accounts_without_data(|offset, _| offsets.push(offset))
+            .scan_accounts_without_data(|offset, _| {
+                offsets.push(offset);
+                ControlFlow::Continue(())
+            })
             .map_err(|e| anyhow::anyhow!("Failed to scan account file: {:?}", e))?;
 
         for offset in offsets {
-            accounts_file.get_stored_account_callback(offset, |account| {
+            let read = accounts_file.get_stored_account_callback(offset, |account| {
                 let pubkey_bytes = account.pubkey().to_bytes();
 
                 if let Some(&(winning_slot, winning_wv)) = version_map.get(&pubkey_bytes)
@@ -148,6 +156,7 @@ fn for_each_deduplicated_snapshot_account(
                 );
                 on_account(pubkey_bytes, hash);
             });
+            read.map_err(|e| anyhow::anyhow!("Failed to read account at {offset}: {e:?}"))?;
         }
     }
 
@@ -208,7 +217,7 @@ pub fn compute_snapshot_lt_hash_filtered_single_pass(
         }
 
         let accounts_file =
-            AccountsFile::new_for_startup(FileInfo::new_from_path(&file_data.path).map_err(
+            AccountsFile::open_append_vec(FileInfo::new_from_path(&file_data.path).map_err(
                 |e| anyhow::anyhow!("Failed to open account file {:?}: {:?}", file_data.path, e),
             )?)
             .map_err(|e| {
@@ -217,11 +226,14 @@ pub fn compute_snapshot_lt_hash_filtered_single_pass(
 
         let mut offsets = Vec::new();
         accounts_file
-            .scan_accounts_without_data(|offset, _| offsets.push(offset))
+            .scan_accounts_without_data(|offset, _| {
+                offsets.push(offset);
+                ControlFlow::Continue(())
+            })
             .map_err(|e| anyhow::anyhow!("Failed to scan account file: {:?}", e))?;
 
         for offset in offsets {
-            accounts_file.get_stored_account_callback(offset, |account| {
+            let read = accounts_file.get_stored_account_callback(offset, |account| {
                 let pubkey = account.pubkey().to_bytes();
                 if !seen.insert(pubkey) {
                     return;
@@ -245,6 +257,7 @@ pub fn compute_snapshot_lt_hash_filtered_single_pass(
                 aggregate.mix_in(&hash);
                 count += 1;
             });
+            read.map_err(|e| anyhow::anyhow!("Failed to read account at {offset}: {e:?}"))?;
         }
     }
     if exclude_mode {
