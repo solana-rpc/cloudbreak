@@ -158,6 +158,18 @@ impl AccountSelectorConfig {
     pub fn supports_simulation(&self) -> bool {
         self.include.is_empty() && self.exclude.is_empty()
     }
+
+    /// `getTokenLargestAccounts` requires both token programs to be indexed.
+    pub fn supports_token_largest_accounts(&self) -> bool {
+        use crate::utils::token::{LEGACY_TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID};
+        self.is_program_selected(&LEGACY_TOKEN_PROGRAM_ID)
+            && self.is_program_selected(&TOKEN_2022_PROGRAM_ID)
+    }
+
+    /// `getLargestAccounts` ranks every account, so it requires a full unfiltered index.
+    pub fn supports_largest_accounts(&self) -> bool {
+        self.include.is_empty() && self.exclude.is_empty()
+    }
 }
 
 pub const VOTE_PROGRAM_ID: Pubkey =
@@ -416,10 +428,12 @@ pub struct IndexConfig {
     /// partitioning off, a snapshot section, and an empty programs filter.
     #[serde(default)]
     pub supply: Option<SupplyConfig>,
-    /// `getLargestAccounts` filters need the non-circulating member list. This section, present
-    /// with `enabled = true`, turns the non-circulating tracker on.
-    #[serde(rename = "largest-accounts")]
+    /// Creates the `lamports` indexes that getLargestAccounts reads.
+    #[serde(rename = "largest-accounts", default)]
     pub largest_accounts: Option<LargestAccountsConfig>,
+    /// Creates the `token_mint_amount` indexes that getTokenLargestAccounts reads.
+    #[serde(rename = "token-largest-accounts", default)]
+    pub token_largest_accounts: Option<TokenLargestAccountsConfig>,
     /// Finalized slots between cleanup drains. 1 drains every slot.
     #[serde(
         rename = "cleanup-interval-slots",
@@ -493,14 +507,68 @@ impl SupplyConfig {
     }
 }
 
-/// `[largest-accounts]` (getLargestAccounts): keeps the non-circulating member list that the
-/// `circulating` and `nonCirculating` filters read.
-#[derive(Deserialize, Debug, Clone)]
+/// `[token-largest-accounts]` (`getTokenLargestAccounts`). Off unless it is present with
+/// `enabled = true`. The indexer creates the `token_mint_amount` indexes; the API serves the method.
+#[derive(Deserialize, Debug, Clone, Default)]
 #[serde(deny_unknown_fields)]
-pub struct LargestAccountsConfig {
-    /// Master switch; the section is inert unless `enabled = true`.
+pub struct TokenLargestAccountsConfig {
     #[serde(default)]
     pub enabled: bool,
+}
+
+impl TokenLargestAccountsConfig {
+    /// On the indexer, the index holds the token accounts of both token programs.
+    pub fn check_required_indexer_modules(&self, config: &IndexConfig) -> Result<()> {
+        if !self.enabled {
+            return Ok(());
+        }
+        anyhow::ensure!(
+            config.programs.supports_token_largest_accounts(),
+            "token-largest-accounts requires both token programs in the [programs] filter"
+        );
+        Ok(())
+    }
+}
+
+/// `[largest-accounts]` (`getLargestAccounts`). Off unless it is present with `enabled = true`.
+/// The indexer creates the `lamports` indexes; the API serves the method.
+#[derive(Deserialize, Debug, Clone, Default)]
+#[serde(deny_unknown_fields)]
+pub struct LargestAccountsConfig {
+    #[serde(default)]
+    pub enabled: bool,
+}
+
+impl LargestAccountsConfig {
+    /// On the API, the `circulating` and `nonCirculating` filters read the `[supply]` module's
+    /// non-circulating member list.
+    pub fn check_required_api_modules(&self, config: &ApiConfig) -> Result<()> {
+        if !self.enabled {
+            return Ok(());
+        }
+        anyhow::ensure!(
+            config.supply_enabled(),
+            "largest-accounts requires [supply] enabled = true"
+        );
+        Ok(())
+    }
+
+    /// On the indexer, the largest accounts can belong to any program, and `[supply]` keeps the
+    /// non-circulating member list that the filters read.
+    pub fn check_required_indexer_modules(&self, config: &IndexConfig) -> Result<()> {
+        if !self.enabled {
+            return Ok(());
+        }
+        anyhow::ensure!(
+            config.programs.supports_largest_accounts(),
+            "largest-accounts requires an unfiltered [programs] filter"
+        );
+        anyhow::ensure!(
+            config.supply_enabled(),
+            "largest-accounts requires [supply] enabled = true"
+        );
+        Ok(())
+    }
 }
 
 #[derive(Deserialize, Debug, Clone)]
@@ -545,6 +613,18 @@ impl IndexConfig {
 
     pub fn supply_enabled(&self) -> bool {
         self.supply.as_ref().is_some_and(|supply| supply.enabled)
+    }
+
+    pub fn largest_accounts_enabled(&self) -> bool {
+        self.largest_accounts
+            .as_ref()
+            .is_some_and(|gla| gla.enabled)
+    }
+
+    pub fn token_largest_accounts_enabled(&self) -> bool {
+        self.token_largest_accounts
+            .as_ref()
+            .is_some_and(|gtla| gtla.enabled)
     }
 
     pub fn mint_cache_enabled(&self) -> bool {
@@ -600,6 +680,12 @@ pub struct SnapshotConfig {
     /// Seeds `epoch_stakes` from the snapshot when present with `enabled = true`.
     #[serde(rename = "vote-accounts", default)]
     pub vote_accounts: Option<VoteAccountsConfig>,
+    /// Creates the `snapshot_accounts` index for getLargestAccounts, as on the indexer.
+    #[serde(rename = "largest-accounts", default)]
+    pub largest_accounts: Option<LargestAccountsConfig>,
+    /// Creates the `snapshot_accounts` index for getTokenLargestAccounts, as on the indexer.
+    #[serde(rename = "token-largest-accounts", default)]
+    pub token_largest_accounts: Option<TokenLargestAccountsConfig>,
 }
 
 impl TryLoadConfig for SnapshotConfig {}
@@ -607,6 +693,18 @@ impl TryLoadConfig for SnapshotConfig {}
 impl SnapshotConfig {
     pub fn vote_accounts_enabled(&self) -> bool {
         self.vote_accounts.as_ref().is_some_and(|vote| vote.enabled)
+    }
+
+    pub fn largest_accounts_enabled(&self) -> bool {
+        self.largest_accounts
+            .as_ref()
+            .is_some_and(|gla| gla.enabled)
+    }
+
+    pub fn token_largest_accounts_enabled(&self) -> bool {
+        self.token_largest_accounts
+            .as_ref()
+            .is_some_and(|gtla| gtla.enabled)
     }
 }
 
@@ -748,13 +846,13 @@ pub struct ApiConfig {
     #[serde(default)]
     pub supply: Option<MethodSection>,
     /// The API serves `getLargestAccounts` when this section is present with `enabled = true`.
-    /// Fast only with the `lamports` indexes. The filters need the indexer's `[largest-accounts]`.
+    /// Enable it only with the indexer's `[largest-accounts]`. Requires `[supply]`.
     #[serde(rename = "largest-accounts", default)]
-    pub largest_accounts: Option<MethodSection>,
+    pub largest_accounts: Option<LargestAccountsConfig>,
     /// The API serves `getTokenLargestAccounts` when this section is present with
-    /// `enabled = true`. Fast only with the `token_mint_amount` indexes.
+    /// `enabled = true`. Enable it only with the indexer's `[token-largest-accounts]`.
     #[serde(rename = "token-largest-accounts", default)]
-    pub token_largest_accounts: Option<MethodSection>,
+    pub token_largest_accounts: Option<TokenLargestAccountsConfig>,
     /// The API gRPC feed: blocks with accounts at processed commitment. Required by
     /// `[processed-accounts]` and `[mint-cache]`.
     #[serde(default)]
@@ -1681,6 +1779,18 @@ impl ApiConfig {
         self.mint_cache.as_ref().is_some_and(|mints| mints.enabled)
     }
 
+    pub fn largest_accounts_enabled(&self) -> bool {
+        self.largest_accounts
+            .as_ref()
+            .is_some_and(|gla| gla.enabled)
+    }
+
+    pub fn token_largest_accounts_enabled(&self) -> bool {
+        self.token_largest_accounts
+            .as_ref()
+            .is_some_and(|gtla| gtla.enabled)
+    }
+
     pub fn grpc_enabled(&self) -> bool {
         self.grpc.as_ref().is_some_and(|grpc| grpc.enabled)
     }
@@ -1818,8 +1928,8 @@ impl Default for PgOwnerPartitionsConfig {
 
 /// Per-index enable/disable flags for the `accounts` table (created in migrations).
 ///
-/// All flags default to true except `idx_accounts_pubkey`, which is a `USING HASH` index,
-/// `idx_accounts_token_mint_amount` and `idx_accounts_lamports`. Those are opt-in.
+/// All flags default to true except `idx_accounts_pubkey`, which is a `USING HASH` index and
+/// is opt-in.
 #[derive(Deserialize, Debug, Clone)]
 pub struct MigrationPgIndexesConfig {
     #[serde(default)]
@@ -1832,10 +1942,6 @@ pub struct MigrationPgIndexesConfig {
     pub idx_accounts_token_owner: bool,
     #[serde(default = "default_true")]
     pub idx_accounts_token_delegate: bool,
-    #[serde(default)]
-    pub idx_accounts_token_mint_amount: bool,
-    #[serde(default)]
-    pub idx_accounts_lamports: bool,
 }
 
 impl Default for MigrationPgIndexesConfig {
@@ -1846,8 +1952,6 @@ impl Default for MigrationPgIndexesConfig {
             idx_accounts_token_mint: true,
             idx_accounts_token_owner: true,
             idx_accounts_token_delegate: true,
-            idx_accounts_token_mint_amount: false,
-            idx_accounts_lamports: false,
         }
     }
 }
@@ -1856,8 +1960,7 @@ impl Default for MigrationPgIndexesConfig {
 /// snapshot crate, after ingest).
 ///
 /// All flags default to true except `idx_snapshot_accounts_pubkey`, which is a `USING HASH`
-/// index, `idx_snapshot_accounts_token_mint_amount` and `idx_snapshot_accounts_lamports`. Those
-/// are opt-in.
+/// index and is opt-in.
 #[derive(Deserialize, Debug, Clone)]
 pub struct SnapshotPgIndexesConfig {
     #[serde(default)]
@@ -1872,10 +1975,6 @@ pub struct SnapshotPgIndexesConfig {
     pub idx_snapshot_accounts_token_owner_mint: bool,
     #[serde(default = "default_true")]
     pub idx_snapshot_accounts_token_delegate: bool,
-    #[serde(default)]
-    pub idx_snapshot_accounts_token_mint_amount: bool,
-    #[serde(default)]
-    pub idx_snapshot_accounts_lamports: bool,
 }
 
 impl Default for SnapshotPgIndexesConfig {
@@ -1887,8 +1986,6 @@ impl Default for SnapshotPgIndexesConfig {
             idx_snapshot_accounts_token_owner: true,
             idx_snapshot_accounts_token_owner_mint: true,
             idx_snapshot_accounts_token_delegate: true,
-            idx_snapshot_accounts_token_mint_amount: false,
-            idx_snapshot_accounts_lamports: false,
         }
     }
 }
@@ -2202,5 +2299,74 @@ url = "postgres://localhost/cloudbreak"
         let off = VoteAccountsConfig { enabled: false };
         config.programs.include = vec![PubkeyDef(STAKE_PROGRAM_ID)];
         off.check_required_indexer_modules(&config).unwrap();
+    }
+
+    #[test]
+    fn indexer_largest_accounts_sections_check_the_programs_filter() {
+        use crate::utils::token::{LEGACY_TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID};
+        let mut config: IndexConfig = toml::from_str(&format!(
+            "{}\n[token-largest-accounts]\nenabled = true\n[largest-accounts]\nenabled = true\n",
+            include_str!("../../../example.cloudbreak.index.toml")
+        ))
+        .unwrap();
+        assert!(config.token_largest_accounts_enabled() && config.largest_accounts_enabled());
+        let gtla = config.token_largest_accounts.clone().unwrap();
+        let gla = config.largest_accounts.clone().unwrap();
+        // The example filters [programs] to Stake.
+        let err = gtla
+            .check_required_indexer_modules(&config)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("both token programs"), "{err}");
+        let err = gla
+            .check_required_indexer_modules(&config)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("unfiltered"), "{err}");
+        config.programs.include = vec![
+            PubkeyDef(LEGACY_TOKEN_PROGRAM_ID),
+            PubkeyDef(TOKEN_2022_PROGRAM_ID),
+        ];
+        gtla.check_required_indexer_modules(&config).unwrap();
+        assert!(gla.check_required_indexer_modules(&config).is_err());
+        config.programs = AccountSelectorConfig::default();
+        let err = gla
+            .check_required_indexer_modules(&config)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("[supply]"), "{err}");
+        config.supply = Some(SupplyConfig {
+            enabled: true,
+            hot_accounts: SupplyConfig::default_hot_accounts(),
+        });
+        gla.check_required_indexer_modules(&config).unwrap();
+    }
+
+    #[test]
+    fn api_largest_accounts_requires_supply() {
+        let config = api_config("[largest-accounts]\nenabled = true\n").unwrap();
+        let gla = config.largest_accounts.clone().unwrap();
+        let err = gla
+            .check_required_api_modules(&config)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("[supply]"), "{err}");
+        let config =
+            api_config("[largest-accounts]\nenabled = true\n[supply]\nenabled = true\n").unwrap();
+        gla.check_required_api_modules(&config).unwrap();
+    }
+
+    #[test]
+    fn largest_accounts_sections_take_only_enabled() {
+        for section in ["token-largest-accounts", "largest-accounts"] {
+            let toml = format!(
+                "{}\n[{section}]\nenabled = true\ntracked-mints = []\n",
+                include_str!("../../../example.cloudbreak.index.toml")
+            );
+            let err = toml::from_str::<IndexConfig>(&toml)
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("unknown field"), "{err}");
+        }
     }
 }

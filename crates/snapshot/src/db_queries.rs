@@ -166,31 +166,42 @@ pub async fn create_database_indexes(
         tracing::info!(target: "create_database_indexes", "created idx_snapshot_accounts_token_delegate in {} seconds (total accumulated)", start_time.elapsed().as_secs_f64());
     }
 
-    if cfg.idx_snapshot_accounts_token_mint_amount {
-        // A mint's token accounts by amount, largest first. `token_amount_key` comes from a migration.
-        db.execute_unprepared(
-            r#"
-                CREATE INDEX idx_snapshot_accounts_token_mint_amount
-                ON snapshot_accounts (token_mint, token_amount_key(data) DESC)
-                WHERE owner = '\x06ddf6e1d765a193d9cbe146ceeb79ac1cb485ed5f5b37913a8cf5857eff00a9'::bytea
-                OR owner = '\x06ddf6e1ee758fde18425dbce46ccddab61afc4d83b90d27febdf928d8a18bfc'::bytea;
-            "#
-        )
-        .await?;
-        tracing::info!(target: "create_database_indexes", "created idx_snapshot_accounts_token_mint_amount in {} seconds (total accumulated)", start_time.elapsed().as_secs_f64());
-    }
-
-    if cfg.idx_snapshot_accounts_lamports {
-        // Every account with lamports, largest first.
-        db.execute_unprepared(
-            "CREATE INDEX idx_snapshot_accounts_lamports ON snapshot_accounts (lamports DESC) WHERE lamports > 0;",
-        )
-        .await?;
-        tracing::info!(target: "create_database_indexes", "created idx_snapshot_accounts_lamports in {} seconds (total accumulated)", start_time.elapsed().as_secs_f64());
-    }
-
     tracing::info!(target: "create_database_indexes", "finished creating database indexes in {} seconds", start_time.elapsed().as_secs_f64());
 
+    Ok(())
+}
+
+/// Creates the getTokenLargestAccounts index on `table`: a mint's token accounts by amount.
+/// `token_amount_key` comes from a migration.
+pub async fn create_token_mint_amount_index(
+    db: &DatabaseConnection,
+    table: &str,
+) -> Result<(), anyhow::Error> {
+    let start_time = Instant::now();
+    db.execute_unprepared(&format!(
+        r#"
+            CREATE INDEX IF NOT EXISTS idx_{table}_token_mint_amount
+            ON {table} (token_mint, token_amount_key(data) DESC)
+            WHERE owner = '\x06ddf6e1d765a193d9cbe146ceeb79ac1cb485ed5f5b37913a8cf5857eff00a9'::bytea
+            OR owner = '\x06ddf6e1ee758fde18425dbce46ccddab61afc4d83b90d27febdf928d8a18bfc'::bytea;
+        "#
+    ))
+    .await?;
+    tracing::info!(target: "create_database_indexes", "created idx_{table}_token_mint_amount in {} seconds", start_time.elapsed().as_secs_f64());
+    Ok(())
+}
+
+/// Creates the getLargestAccounts index on `table`: every account with lamports, by lamports.
+pub async fn create_lamports_index(
+    db: &DatabaseConnection,
+    table: &str,
+) -> Result<(), anyhow::Error> {
+    let start_time = Instant::now();
+    db.execute_unprepared(&format!(
+        "CREATE INDEX IF NOT EXISTS idx_{table}_lamports ON {table} (lamports DESC) WHERE lamports > 0;"
+    ))
+    .await?;
+    tracing::info!(target: "create_database_indexes", "created idx_{table}_lamports in {} seconds", start_time.elapsed().as_secs_f64());
     Ok(())
 }
 

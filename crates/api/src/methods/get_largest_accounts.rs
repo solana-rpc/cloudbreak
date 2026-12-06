@@ -36,7 +36,7 @@ pub async fn get_largest_accounts(
         .latest_slot_and_block_time_on(commitment, &mut conn)
         .await?;
 
-    // The filters read the indexer's non-circulating member list; no list means it is not Live yet.
+    // The filters read the non-circulating member list of the indexer's `[supply]`; none means not Live yet.
     if config.filter.is_some() && !has_member_list(state, &mut conn).await? {
         tracing::warn!("getLargestAccounts has no non-circulating member list yet");
         return Err(state.node_unhealthy());

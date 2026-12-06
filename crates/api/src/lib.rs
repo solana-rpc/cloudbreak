@@ -47,6 +47,9 @@ pub async fn run(config: &str) -> cloudbreak_core::Result<()> {
     if let Some(gpa_cache) = &config.gpa_cache {
         gpa_cache.check_required_api_modules(&config)?;
     }
+    if let Some(largest_accounts) = &config.largest_accounts {
+        largest_accounts.check_required_api_modules(&config)?;
+    }
 
     if config.processed_accounts_enabled()
         || config.mint_cache_enabled()
@@ -130,16 +133,13 @@ pub async fn run(config: &str) -> cloudbreak_core::Result<()> {
     let simulation_supported = indexer_filter.supports_simulation();
     info!("simulateTransaction: supported: {}", simulation_supported);
 
-    let largest_accounts = config.largest_accounts.clone().unwrap_or_default();
-    let token_largest_accounts = config.token_largest_accounts.clone().unwrap_or_default();
-    info!(
-        "getLargestAccounts: supported: {}",
-        largest_accounts.enabled
-    );
-    info!(
-        "getTokenLargestAccounts: supported: {}",
-        token_largest_accounts.enabled
-    );
+    // Each needs its section on and the programs its index covers.
+    let largest_accounts_supported =
+        config.largest_accounts_enabled() && indexer_filter.supports_largest_accounts();
+    let token_largest_accounts_supported =
+        config.token_largest_accounts_enabled() && indexer_filter.supports_token_largest_accounts();
+    info!("getLargestAccounts: supported: {largest_accounts_supported}");
+    info!("getTokenLargestAccounts: supported: {token_largest_accounts_supported}");
 
     // Needs the section on and the Vote and Stake accounts in the index.
     let vote_accounts_supported =
@@ -243,8 +243,8 @@ pub async fn run(config: &str) -> cloudbreak_core::Result<()> {
         simulation_supported,
         supply_enabled,
         supply_cache,
-        largest_accounts,
-        token_largest_accounts,
+        largest_accounts_supported,
+        token_largest_accounts_supported,
         processed,
         mint_cache,
         big_mint_scans,

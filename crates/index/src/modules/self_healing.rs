@@ -315,6 +315,8 @@ impl SelfHealingState {
                     programs: config.programs.clone(),
                     pg_indexes: snapshot_config.pg_indexes.clone(),
                     vote_accounts: config.vote_accounts.clone(),
+                    largest_accounts: config.largest_accounts.clone(),
+                    token_largest_accounts: config.token_largest_accounts.clone(),
                 };
 
                 let snapshot_pair = match fetch_snapshot_pair_for_gap_filling(

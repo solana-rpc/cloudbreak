@@ -34,5 +34,10 @@ idx_snapshot_accounts_token_mint = true
 idx_snapshot_accounts_token_owner = true
 idx_snapshot_accounts_token_owner_mint = true
 idx_snapshot_accounts_token_delegate = true
-idx_snapshot_accounts_token_mint_amount = false
-idx_snapshot_accounts_lamports = false
+
+# Same as on the indexer: create the getTokenLargestAccounts / getLargestAccounts index on
+# snapshot_accounts.
+# [token-largest-accounts]
+# enabled = true
+# [largest-accounts]
+# enabled = true

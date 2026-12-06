@@ -40,11 +40,12 @@ track-idle-time = false
 span-filter = ["gpa_rpc", "gpa_db", "gpa_encode"]
 
 # getLargestAccounts (GLA) and getTokenLargestAccounts (GTLA) are served only
-# when their section is present with enabled = true. They are fast only with the
-# lamports and token_mint_amount indexes (see crates/migration/README.md). GLA
-# filters also need [largest-accounts] on the co-deployed indexer. Both are
-# commented out (disabled) by default. A request for a not-enabled method returns
-# JSON-RPC -32601 Method not found.
+# when their section is present with enabled = true, and only when the co-deployed
+# indexer enables the same section. Both are commented out (disabled) by default.
+# A request for a not-enabled method returns JSON-RPC -32601 Method not found.
+# The indexer section creates the method's index; without it a request scans the
+# whole table. GLA also needs [supply] enabled, here and on the indexer.
+# Uncomment to enable, matching the indexer's sections.
 # [largest-accounts]
 # enabled = true
 

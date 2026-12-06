@@ -3,8 +3,8 @@
  * Copyright 2025-2026 Triton One Limited. All rights reserved.
  */
 
-//! Adds `token_amount_key`, the token amount as an order-preserving `bigint`, and the optional
-//! `accounts` indexes that order a mint's token accounts by amount and all accounts by lamports.
+//! Adds `token_amount_key`, the token amount as an order-preserving `bigint`. The indexer creates
+//! the getTokenLargestAccounts and getLargestAccounts indexes on it when their sections are on.
 
 use sea_orm_migration::prelude::*;
 
@@ -38,29 +38,6 @@ impl MigrationTrait for Migration {
             .execute_unprepared(CREATE_TOKEN_AMOUNT_KEY)
             .await?;
 
-        if crate::migration_config()
-            .pg_indexes
-            .idx_accounts_token_mint_amount
-        {
-            connection
-                .execute_unprepared(
-                    r#"
-                    CREATE INDEX idx_accounts_token_mint_amount
-                    ON accounts (token_mint, token_amount_key(data) DESC)
-                    WHERE owner = '\x06ddf6e1d765a193d9cbe146ceeb79ac1cb485ed5f5b37913a8cf5857eff00a9'::bytea
-                    OR owner = '\x06ddf6e1ee758fde18425dbce46ccddab61afc4d83b90d27febdf928d8a18bfc'::bytea;
-                "#,
-                )
-                .await?;
-        }
-
-        if crate::migration_config().pg_indexes.idx_accounts_lamports {
-            connection
-                .execute_unprepared(
-                    "CREATE INDEX idx_accounts_lamports ON accounts (lamports DESC) WHERE lamports > 0;",
-                )
-                .await?;
-        }
         Ok(())
     }
 

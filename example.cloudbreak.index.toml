@@ -36,8 +36,6 @@ idx_snapshot_accounts_token_mint = true
 idx_snapshot_accounts_token_owner = true
 idx_snapshot_accounts_token_owner_mint = true
 idx_snapshot_accounts_token_delegate = true
-idx_snapshot_accounts_token_mint_amount = false
-idx_snapshot_accounts_lamports = false
 
 # If this section is not present, the indexer will not download or process any snapshot
 [snapshot.tracker_endpoint]
@@ -82,10 +80,12 @@ port = 8875
 [programs]
 include = ["Stake11111111111111111111111111111111111111"]
 
-# getLargestAccounts filters (circulating / nonCirculating) read the non-circulating member
-# list. This section keeps it. Prerequisites: [programs] unfiltered (include = []) and the
-# [snapshot] section, so it is commented out in this Stake-only example.
-# [largest-accounts]
+# getTokenLargestAccounts and getLargestAccounts read their own indexes. Each section creates
+# its indexes on `accounts` at startup and on `snapshot_accounts` at the snapshot load, so turn
+# it on before a reindex. Enable the same section on the API.
+# [token-largest-accounts]   # (token_mint, amount) on token accounts; needs both token programs indexed
+# enabled = true
+# [largest-accounts]         # lamports on all accounts; needs [programs] unfiltered and [supply]
 # enabled = true
 
 # When set, the indexer runs in consistency-check mode: it indexes until the

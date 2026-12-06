@@ -46,7 +46,7 @@ const DEFAULT_HEADS: usize = 10;
 ///
 /// `Content-Type: application/json`. `200 OK` on success, `400 Bad Request` on an invalid
 /// parameter, `503 Service Unavailable` if the tracker is not yet initialized. A node
-/// without `[largest-accounts]` or `[supply]` returns `{"enabled": false}`.
+/// without `[supply]` returns `{"enabled": false}`.
 ///
 /// ```json
 /// {

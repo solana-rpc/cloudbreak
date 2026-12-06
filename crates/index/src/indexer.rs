@@ -119,6 +119,20 @@ pub async fn run(config: &str) -> CloudbreakResult<()> {
     if let Some(vote_accounts) = &config.vote_accounts {
         vote_accounts.check_required_indexer_modules(&config)?;
     }
+    // getTokenLargestAccounts and getLargestAccounts read their own indexes. On a fresh database
+    // `accounts` is still empty here; the snapshot load indexes `snapshot_accounts`.
+    if let Some(token_largest_accounts) = &config.token_largest_accounts {
+        token_largest_accounts.check_required_indexer_modules(&config)?;
+    }
+    if let Some(largest_accounts) = &config.largest_accounts {
+        largest_accounts.check_required_indexer_modules(&config)?;
+    }
+    if config.token_largest_accounts_enabled() {
+        cloudbreak_snapshot::create_token_mint_amount_index(&db, "accounts").await?;
+    }
+    if config.largest_accounts_enabled() {
+        cloudbreak_snapshot::create_lamports_index(&db, "accounts").await?;
+    }
     let mint_cache = MintCache::from_indexer_config(config.mint_cache.as_ref());
 
     // Service health is tracked as a set of reasons (Startup is set until the startup snapshot is

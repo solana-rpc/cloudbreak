@@ -85,6 +85,8 @@ pub async fn process_snapshot_if_needed(
                 programs: config.programs,
                 pg_indexes: snapshot_config.pg_indexes,
                 vote_accounts: config.vote_accounts,
+                largest_accounts: config.largest_accounts,
+                token_largest_accounts: config.token_largest_accounts,
             },
             Some(slot),
             Some(metrics::METRICS_REGISTRY.clone()),
