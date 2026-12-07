@@ -5,8 +5,8 @@
 
 //! The spawned drainer.
 //!
-//! One task, one window at a time. A drain covers the oldest `cleanup-interval-slots` slots and
-//! issues them in `cleanup-batch-size` chunks, all chunks of one table at once. A failed drain is
+//! One task, one window at a time. A drain covers the oldest `cleanup-interval-slots` slots, never
+//! the newest `cleanup-delay-slots`, and issues them in `cleanup-batch-size` chunks, all chunks of one table at once. A failed drain is
 //! queued again and reattempted on the next round, never inside this one. Every failed chunk
 //! counts against the process-wide `max-db-errors-threshold`, so one bad round can cost as many
 //! errors as the failing table has chunks.
@@ -131,7 +131,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_run_loop_drains_the_queue_to_empty() {
-        let handle = CleanupHandle::new(1);
+        let handle = CleanupHandle::new(1, 0);
         let executor = Arc::new(RecordingExecutor::default());
         handle.enqueue(100, &[(routed(1, 1), 100), (routed(1, 2), 100)]);
 
@@ -146,7 +146,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_backlog_drains_to_empty_from_a_single_wake() {
-        let handle = CleanupHandle::new(1);
+        let handle = CleanupHandle::new(1, 0);
         let executor = Arc::new(RecordingExecutor::default());
         for slot in 100..105u64 {
             handle.enqueue(slot, &[(routed(1, slot as u8), slot)]);
@@ -165,7 +165,7 @@ mod tests {
     #[tokio::test]
     async fn a_failed_drain_leaves_its_keys_queued() {
         allow_db_errors();
-        let handle = CleanupHandle::new(1);
+        let handle = CleanupHandle::new(1, 0);
         let executor = Arc::new(RecordingExecutor::failing("snapshot_accounts"));
         handle.enqueue(100, &[(routed(1, 1), 100)]);
 

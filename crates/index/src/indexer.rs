@@ -147,7 +147,10 @@ pub async fn run(config: &str) -> CloudbreakResult<()> {
     );
 
     // The finalize worker hands each slot's cleanup keys here and returns.
-    let cleanup = modules::cleanup::CleanupHandle::new(config.cleanup_interval_slots);
+    let cleanup = modules::cleanup::CleanupHandle::new(
+        config.cleanup_interval_slots,
+        config.cleanup_delay_slots,
+    );
     modules::cleanup::spawn_cleanup_drainer(
         cleanup.clone(),
         Arc::new(db.clone()),
