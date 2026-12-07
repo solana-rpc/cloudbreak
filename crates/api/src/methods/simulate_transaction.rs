@@ -705,12 +705,7 @@ fn map_result(
             Some(Vec::new()),
             none_accounts,
             Some(0),
-            Some(
-                fees.rollback_accounts
-                    .iter()
-                    .map(|(_, account)| account.data().len())
-                    .sum::<usize>() as u32,
-            ),
+            Some(fees.loaded_accounts_data_size),
             Some(fees.fee_details.total_fee()),
             None,
             None,
