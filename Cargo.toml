@@ -3,6 +3,7 @@ resolver = "2"
 members = ["crates/*"]
 
 [workspace.package]
+version = "0.2.0-dev"
 authors = [
   "Triton One Limited",
   "Fernando Deluret <38841537+fernandodeluret@users.noreply.github.com>",

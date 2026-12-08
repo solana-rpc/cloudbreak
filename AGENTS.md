@@ -28,6 +28,7 @@ Cloudbreak serves Solana account RPC methods (`getProgramAccounts`, `getTokenAcc
 | Lint | `cargo clippy --workspace --all-targets --locked -- -D warnings` |
 | Tests | `cargo nextest run --workspace --locked` |
 | Migrations (needs an empty Postgres in `DATABASE_URL`) | `just migrations` |
+| Check a PR's label and description | `just pr-check <PR number>` |
 
 Run `just ci` before you push. Tools it needs: cargo-nextest, cargo-deny, cargo-shear, typos, tombi, rumdl.
 
@@ -35,8 +36,9 @@ Run `just ci` before you push. Tools it needs: cargo-nextest, cargo-deny, cargo-
 
 | If you… | Then… |
 |---|---|
-| Open a PR | Title in Conventional Commits with a scope: `fix(api): …`. Scopes: `api`, `index`, `core`, `snapshot`, `migration`, `query-tracker`, `dbtools`, `entity`, `integration-tests`, `deps`, `ci`, `docs`, `release`, `workspace`. Add `!` for a breaking change. Fill every section of the PR template. |
-| Change what operators must do after an upgrade | Add exactly one label: `operator:none`, `operator:restart-api` or `operator:reindex`. Write upgrade notes for anything other than `none`. |
+| Open or update a PR | Follow [docs/agents/open-a-pr.md](docs/agents/open-a-pr.md): title with a scope, one `operator:*` label, every template section. Examples: [docs/contributing/pr-examples.md](docs/contributing/pr-examples.md). |
+| Write a changelog line or upgrade notes | Follow [docs/agents/changelog-style.md](docs/agents/changelog-style.md). |
+| Decide if a change is breaking, needs a reindex, or which version bump it gets | [docs/versioning.md](docs/versioning.md). |
 | Change config structs or `example.*.toml` | Keep the examples valid (`crates/core/tests/example_configs.rs` parses them). Show the TOML before and after in the upgrade notes. |
 | Change a config key name | Stop: renaming a key breaks operator configs. Ask the maintainer first. |
 | Add a dependency | Prefer one already in `Cargo.toml`. It must pass `cargo deny`. Do not add git dependencies. |
@@ -47,6 +49,7 @@ Run `just ci` before you push. Tools it needs: cargo-nextest, cargo-deny, cargo-
 
 ## Do not
 
+- Do not put anything private in this public repo (code, comments, docs, commits, tags, PR text): no hostnames, IPs, internal service names, customer names, or links and numbers from private repos or trackers. Do not mention tickets in PR descriptions.
 - Do not commit secrets, local configs (`cloudbreak.*.toml`) or output from integration-test runs.
 - Do not rewrite git history on shared branches.
 - Do not run integration tests against endpoints you were not given.

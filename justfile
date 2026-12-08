@@ -31,6 +31,10 @@ markdown:
 toolchain:
     scripts/check-toolchain-matches-agave.sh
 
+# Check a PR's label and description against the PR rules (same as the "PR check" in CI).
+pr-check pr:
+    scripts/pr-check.py {{pr}}
+
 # Needs Postgres: set DATABASE_URL to an empty database.
 migrations:
     cargo build -p cloudbreak-migration --locked
