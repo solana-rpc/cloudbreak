@@ -10,6 +10,10 @@ The `## Changelog` and `## Upgrade notes` sections of a PR go straight into `CHA
 - No internal details: no function names, no file paths, no hostnames, no customer or node names.
 - Upgrade notes are numbered steps. Show config as TOML, before and after.
 
+## Where the line goes
+
+The release script puts each changelog line under a heading. A breaking title goes under Breaking, `feat` under Added, `fix` under Fixed, the `deps` scope under Dependencies, everything else under Changed. Start the line with `Security:` or `Metrics:` to put it under Security or Metrics instead, for example `Metrics: \`cloudbreak_gpa_duration_seconds\` is renamed to …`.
+
 ## Good and bad
 
 | Bad | Good |
