@@ -5,3 +5,4 @@ cloudbreak.*.toml
 sidecar_response.json
 .env
 .claude/settings.local.json
+__pycache__/

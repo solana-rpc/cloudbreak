@@ -32,6 +32,9 @@ workflows:
     '.github/workflows/pr-title.yml':
         - 'amannn/action-semantic-pull-request@v6.1.4'
         - 'step-security/harden-runner@v2.23.0'
+    '.github/workflows/release.yml':
+        - 'actions/checkout@v7.0.1'
+        - 'step-security/harden-runner@v2.23.0'
     '.github/workflows/scorecard.yml':
         - 'actions/checkout@v7.0.1'
         - 'github/codeql-action@v4.39.5'

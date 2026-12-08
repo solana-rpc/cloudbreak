@@ -59,6 +59,8 @@ Step by step: [docs/agents/open-a-pr.md](docs/agents/open-a-pr.md). Examples: [d
 
 [docs/versioning.md](docs/versioning.md) defines what each version number promises, what counts as breaking, the tags, and which build operators should run (a release, never `main`).
 
+Maintainers release through a release PR that writes the `CHANGELOG.md` section from the merged PR descriptions, then push a signed tag. Steps: [docs/agents/cut-a-release.md](docs/agents/cut-a-release.md).
+
 ## Branches
 
 - `main` tracks the Agave version that runs on mainnet.

@@ -163,6 +163,7 @@ jobs:
       - run: typos
       - run: tombi format --check
       - run: tombi lint
+      - run: python3 -m unittest discover -s scripts
       - uses: rvben/rumdl@v0.3.8
         with:
-          version: "0.3.6"
+          version: "0.3.8"
