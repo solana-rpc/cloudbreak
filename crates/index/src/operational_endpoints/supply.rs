@@ -46,18 +46,16 @@ pub static SUPPLY: OnceLock<SupplyTracker> = OnceLock::new();
 /// {
 ///   "enabled": true,
 ///   "status": "live",
-///   "bootstrap_failed": false,
 ///   "total": 606238391817583060,
 ///   "slot": 300100200,
 ///   "startup_slot": 300099000,
 ///   "startup_touched": 0,
 ///   "gap_closes": 0,
 ///   "hot_entries": 1017342,
-///   "pinned_entries": 0,
 ///   "capacity": 1835008,
 ///   "cap": 1000000,
 ///   "last_sweep_slot": 300099500,
-///   "entry": { "pubkey": "…", "lamports": 1000000, "slot": 300100199, "pinned": false }
+///   "entry": { "pubkey": "…", "lamports": 1000000, "slot": 300100199 }
 /// }
 /// ```
 ///

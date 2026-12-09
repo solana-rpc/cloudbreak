@@ -43,14 +43,6 @@ pub async fn finish_bootstrap(db: &DatabaseConnection, tracker: &SupplyTracker) 
     let Some(startup_slot) = tracker.startup_slot() else {
         return;
     };
-    if tracker.bootstrap_failed() {
-        tracing::error!(
-            target: "supply_bootstrap",
-            "supply bootstrap poisoned by failed startup account writes, supply stays bootstrapping"
-        );
-        return;
-    }
-
     let start = tokio::time::Instant::now();
     let touched = tracker.startup_touched_pubkeys();
     let touched_count = touched.len();
@@ -79,11 +71,7 @@ pub async fn finish_bootstrap(db: &DatabaseConnection, tracker: &SupplyTracker) 
     }
 
     let Some(commit) = tracker.finish_bootstrap(&balances) else {
-        if tracker.bootstrap_failed() {
-            tracing::error!(target: "supply_bootstrap", "supply bootstrap poisoned, stays bootstrapping");
-        } else {
-            tracing::error!(target: "supply_bootstrap", "supply bootstrap left unresolved accounts, stays bootstrapping");
-        }
+        tracing::error!(target: "supply_bootstrap", "supply bootstrap left unresolved accounts, stays bootstrapping");
         return;
     };
 

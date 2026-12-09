@@ -55,7 +55,7 @@ pub enum BlockOutcome {
     /// A bootstrap-window block: touches recorded and the cache warmed.
     Bootstrapping,
     /// A live or gap-filling block whose delta was computed.
-    Delta { delta: i128, touched: Vec<Pubkey> },
+    Delta { delta: i128 },
     /// The miss read failed after a retry. The tracker is already Stale.
     ReadFailed,
 }
@@ -93,7 +93,6 @@ impl SupplyStatus {
 
 struct SupplyState {
     status: SupplyStatus,
-    bootstrap_failed: bool,
     total: u64,
     slot: u64,
     startup_slot: u64,
@@ -114,42 +113,37 @@ pub struct SupplyCommit {
 #[derive(Serialize)]
 pub struct SupplySummary {
     pub status: &'static str,
-    pub bootstrap_failed: bool,
     pub total: u64,
     pub slot: u64,
     pub startup_slot: u64,
     pub startup_touched: usize,
     pub gap_closes: usize,
     pub hot_entries: usize,
-    pub pinned_entries: usize,
     pub capacity: usize,
     pub cap: usize,
     pub last_sweep_slot: u64,
 }
 
 impl SupplyTracker {
-    /// Builds an enabled tracker with a pre-sized cache. `cap` bounds the unpinned
-    /// entries and `fail_pin_cap` the live write-failure pins. `query_timeout`
-    /// bounds the miss read and the row upsert. `non_circulating` supplies the
+    /// Builds an enabled tracker with a pre-sized cache. `cap` bounds the cache
+    /// entries. `query_timeout` bounds the miss read and the row upsert. `non_circulating` supplies the
     /// non-circulating lamports of every commit.
     pub fn new(
         db: DatabaseConnection,
         query_timeout: Duration,
         cap: usize,
-        fail_pin_cap: usize,
         non_circulating: NonCirculatingTracker,
     ) -> Self {
         Self(Some(Arc::new(Inner {
             state: Mutex::new(SupplyState {
                 status: SupplyStatus::default(),
-                bootstrap_failed: false,
                 total: 0,
                 slot: 0,
                 startup_slot: 0,
                 startup_touched: HashMap::new(),
                 startup_zero_prev: HashSet::new(),
                 gap_closes: HashMap::new(),
-                cache: HotAccounts::with_capacity(cap, fail_pin_cap),
+                cache: HotAccounts::with_capacity(cap),
             }),
             block_writes: tokio::sync::Mutex::new(()),
             non_circulating,
@@ -165,14 +159,12 @@ impl SupplyTracker {
         let state = inner.state();
         Some(SupplySummary {
             status: state.status.as_str(),
-            bootstrap_failed: state.bootstrap_failed,
             total: state.total,
             slot: state.slot,
             startup_slot: state.startup_slot,
             startup_touched: state.startup_touched.len(),
             gap_closes: state.gap_closes.len(),
-            hot_entries: state.cache.hot_len(),
-            pinned_entries: state.cache.pinned_len(),
+            hot_entries: state.cache.len(),
             capacity: state.cache.capacity(),
             cap: state.cache.cap(),
             last_sweep_slot: state.cache.last_sweep_slot(),
@@ -216,25 +208,6 @@ impl SupplyTracker {
         inner.state().startup_touched.keys().copied().collect()
     }
 
-    pub fn mark_bootstrap_failed(&self) -> bool {
-        let Some(inner) = &self.0 else {
-            return false;
-        };
-        let mut state = inner.state();
-        if state.status != SupplyStatus::Bootstrapping || state.bootstrap_failed {
-            return false;
-        }
-        state.bootstrap_failed = true;
-        true
-    }
-
-    pub fn bootstrap_failed(&self) -> bool {
-        let Some(inner) = &self.0 else {
-            return false;
-        };
-        inner.state().bootstrap_failed
-    }
-
     /// Folds the bootstrap window delta onto the anchor and flips Live. Called by
     /// the resolve after every startup touch has a startup balance.
     pub fn finish_bootstrap(
@@ -243,10 +216,7 @@ impl SupplyTracker {
     ) -> Option<SupplyCommit> {
         let inner = self.0.as_deref()?;
         let mut state = inner.state();
-        if state.status != SupplyStatus::Bootstrapping
-            || state.startup_slot == 0
-            || state.bootstrap_failed
-        {
+        if state.status != SupplyStatus::Bootstrapping || state.startup_slot == 0 {
             return None;
         }
         let startup_slot = state.startup_slot;
@@ -312,7 +282,7 @@ impl SupplyTracker {
             let started = Instant::now();
             let evicted = state.cache.sweep(slot);
             metrics::SUPPLY_SWEEP_MICROSECONDS.observe(started.elapsed().as_micros() as f64);
-            tracing::debug!(target: "supply_cache", "swept {} unpinned entries at slot {}", evicted, slot);
+            tracing::debug!(target: "supply_cache", "swept {} entries at slot {}", evicted, slot);
         }
         inner.refresh_cache_gauges(&state.cache);
     }
@@ -355,11 +325,7 @@ impl SupplyTracker {
         let (outcome, misses) = inner.probe_block(slot, is_repaired, pending, stake);
 
         let resolve = async {
-            let BlockOutcome::Delta {
-                mut delta,
-                mut touched,
-            } = outcome
-            else {
+            let BlockOutcome::Delta { mut delta } = outcome else {
                 return outcome;
             };
             if !misses.is_empty() {
@@ -376,12 +342,11 @@ impl SupplyTracker {
                     delta += state
                         .cache
                         .apply_miss(p.pubkey, p.lamports, slot, &p.owner, prev);
-                    touched.push(p.pubkey);
                 }
                 inner.refresh_cache_gauges(&state.cache);
             }
             metrics::SUPPLY_BLOCK_MICROSECONDS.observe(started.elapsed().as_micros() as f64);
-            BlockOutcome::Delta { delta, touched }
+            BlockOutcome::Delta { delta }
         };
 
         if is_repaired {
@@ -391,46 +356,15 @@ impl SupplyTracker {
         tokio::join!(resolve, block_writes)
     }
 
-    /// Commits the block outcome and spawns the row upsert. A write failure
-    /// while Live pins the touched set, or marks Stale past the pin cap. During
-    /// bootstrap it poisons the seed.
-    pub fn finish_block(&self, slot: u64, outcome: BlockOutcome, block_writes_ok: bool) {
+    /// Commits the block outcome and spawns the row upsert. The caller reaches it
+    /// only after every account write of the block succeeded.
+    pub fn finish_block(&self, slot: u64, outcome: BlockOutcome) {
         let Some(inner) = self.0.as_deref() else {
             return;
         };
         let commit = match outcome {
-            BlockOutcome::Idle | BlockOutcome::ReadFailed => None,
-            BlockOutcome::Bootstrapping => {
-                if !block_writes_ok && self.mark_bootstrap_failed() {
-                    tracing::error!(
-                        target: "supply_tracker",
-                        "account writes failed for slot {} during supply bootstrap, marking bootstrap failed",
-                        slot
-                    );
-                }
-                None
-            }
-            BlockOutcome::Delta { delta, touched } => {
-                if !block_writes_ok {
-                    let pinned = inner.state().cache.pin_failed(&touched);
-                    if !pinned {
-                        tracing::error!(
-                            target: "supply_tracker",
-                            "account writes failed for slot {} and the failure-pin cap is exceeded, marking supply stale",
-                            slot
-                        );
-                        self.mark_stale();
-                        return;
-                    }
-                    tracing::warn!(
-                        target: "supply_tracker",
-                        "account writes failed for slot {}, pinned {} accounts so the cache stays authoritative",
-                        slot,
-                        touched.len()
-                    );
-                }
-                inner.commit_block(slot, delta)
-            }
+            BlockOutcome::Idle | BlockOutcome::ReadFailed | BlockOutcome::Bootstrapping => None,
+            BlockOutcome::Delta { delta } => inner.commit_block(slot, delta),
         };
         if let Some(commit) = commit {
             // The upsert is idempotent and keyed by slot, so it needs no await.
@@ -494,7 +428,6 @@ impl Inner {
         }
 
         let mut delta: i128 = stake.delta;
-        let mut touched = Vec::with_capacity(pending.len());
         let mut misses = Vec::new();
         let mut hits = 0u64;
         for p in pending {
@@ -511,7 +444,6 @@ impl Inner {
             {
                 continue;
             }
-            touched.push(p.pubkey);
             match state
                 .cache
                 .probe(p.pubkey, p.lamports, slot, &p.owner, zero_prev)
@@ -525,7 +457,7 @@ impl Inner {
         }
         metrics::SUPPLY_CACHE_HITS_TOTAL.inc_by(hits);
         metrics::SUPPLY_PROBE_MICROSECONDS.observe(started.elapsed().as_micros() as f64);
-        (BlockOutcome::Delta { delta, touched }, misses)
+        (BlockOutcome::Delta { delta }, misses)
     }
 
     /// The batched miss read, retried once. A second failure marks the tracker
@@ -593,11 +525,8 @@ impl Inner {
 
     fn refresh_cache_gauges(&self, cache: &HotAccounts) {
         metrics::SUPPLY_CACHE_ENTRIES
-            .with_label_values(&["pinned"])
-            .set(cache.pinned_len() as i64);
-        metrics::SUPPLY_CACHE_ENTRIES
             .with_label_values(&["hot"])
-            .set(cache.hot_len() as i64);
+            .set(cache.len() as i64);
     }
 }
 
@@ -618,7 +547,6 @@ mod tests {
             DatabaseConnection::Disconnected,
             Duration::from_secs(1),
             1_000,
-            100,
             non_circulating,
         )
     }
@@ -690,14 +618,7 @@ mod tests {
     fn stale_tracker_commits_nothing() {
         let t = live_tracker();
         assert!(t.mark_stale());
-        t.finish_block(
-            200,
-            BlockOutcome::Delta {
-                delta: 5,
-                touched: vec![],
-            },
-            true,
-        );
+        t.finish_block(200, BlockOutcome::Delta { delta: 5 });
         assert_eq!(t.summary().unwrap().total, 1_000);
     }
 

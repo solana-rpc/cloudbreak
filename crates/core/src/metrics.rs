@@ -70,8 +70,7 @@ pub static LARGEST_ACCOUNTS_STALE_MINTS: LazyLock<IntGauge> = LazyLock::new(|| {
     .expect("Failed to create largest accounts stale mints gauge")
 });
 
-/// Hot-accounts cache population, labelled `pinned` (by a write failure)
-/// and `hot` (unpinned).
+/// Hot-accounts cache population, labelled `hot`.
 pub static SUPPLY_CACHE_ENTRIES: LazyLock<IntGaugeVec> = LazyLock::new(|| {
     IntGaugeVec::new(
         Opts::new(

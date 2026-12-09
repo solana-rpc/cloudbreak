@@ -4,7 +4,7 @@
  */
 
 //! The cache sweeper: a slot-driven, health-gated background task that evicts
-//! stale unpinned entries off the block path. No-op when the feature is disabled.
+//! stale entries off the block path. No-op when the feature is disabled.
 
 use crate::metrics::TokioTaskCounterGuard;
 use crate::modules::service_health::is_healthy;

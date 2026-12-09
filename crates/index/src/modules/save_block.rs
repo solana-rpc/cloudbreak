@@ -316,7 +316,7 @@ pub async fn save_block(
     )
     .await;
 
-    supply_tracker.finish_block(slot, supply_outcome, block_writes_ok);
+    supply_tracker.finish_block(slot, supply_outcome);
 
     let elapsed = start_time.elapsed().as_secs_f64();
     metrics::record_block_processing(elapsed, "block");

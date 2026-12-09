@@ -18,10 +18,6 @@ use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement, V
 use std::time::Duration;
 use tokio::time::Instant;
 
-/// Failure-pin budget: the number of live-write-failure accounts pinned before
-/// the tracker fails closed. About 200k entries, ~13 MB.
-const SUPPLY_FAIL_PIN_CAP: usize = 200_000;
-
 /// Builds the tracker from config. Returns the disabled handle when the `[supply]`
 /// section is absent or off. When on it panics on any unmet node requirement, so
 /// a misconfigured node never serves a wrong total.
@@ -77,7 +73,6 @@ pub async fn from_config(
         db.clone(),
         Duration::from_secs(config.database.save_block_queries_timeout),
         supply.hot_accounts,
-        SUPPLY_FAIL_PIN_CAP,
         non_circulating,
     );
     tracing::info!(

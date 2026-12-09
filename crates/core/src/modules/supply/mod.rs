@@ -83,9 +83,8 @@
 //!
 //! # Footprint
 //!
-//! The cache is pre-sized for the cap, its 10% sweep slack, and the failure-pin
-//! budget: 1.3M items at the default cap, which rounds to 2^21 buckets of 65
-//! bytes, about 136 MB [est]. The stake map beside it is about 153 MB [est].
+//! The cache is pre-sized for the cap and its 10% sweep slack: 1.1M items at
+//! the default cap, which rounds to 2^21 buckets of 65 bytes, about 136 MB [est]. The stake map beside it is about 153 MB [est].
 //! Steady miss rate ~150 per block at a 1M cap [measured], one ~7-10 ms read.
 //!
 //! # Residuals
@@ -96,9 +95,6 @@
 //!   never written again, is over-counted until touched. A DB audit bounds it.
 //! - One indexer per database: an out-of-band write to `accounts` breaks the
 //!   eviction-consistency invariant silently.
-//! - A write failure on a block whose stake pubkeys the map handled is not
-//!   pinned for those pubkeys. The map holds their balance, so the DB is not
-//!   consulted for them until they leave stake ownership.
 
 pub mod bootstrap;
 pub mod cache;

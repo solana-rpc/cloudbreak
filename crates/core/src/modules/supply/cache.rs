@@ -22,9 +22,6 @@ use std::collections::HashMap;
 pub struct Entry {
     pub lamports: u64,
     pub slot: u64,
-    /// Pinned by a live write failure: never swept, so the DB is never
-    /// consulted for a balance it does not hold.
-    pub pinned: bool,
 }
 
 /// The result of probing an account against the cache.
@@ -43,35 +40,19 @@ pub type PrevRow = Option<(u64, u64)>;
 
 pub struct HotAccounts {
     map: HashMap<Pubkey, Entry>,
-    /// Cap on unpinned entries.
     cap: usize,
-    /// Cap on pinned entries, so a stuck DB does not pin without bound. Beyond
-    /// it the tracker fails closed.
-    fail_pin_cap: usize,
-    /// Maintained incrementally so the sweep and metrics never rescan the map.
-    pinned_count: usize,
     last_sweep_slot: u64,
 }
 
 impl HotAccounts {
-    /// Pre-sizes the map for the cap, the sweep slack above it, and the pin
-    /// budget, so it never resizes in steady state.
-    pub fn with_capacity(cap: usize, fail_pin_cap: usize) -> Self {
+    /// Pre-sizes the map for the cap and the sweep slack above it, so it never
+    /// resizes in steady state.
+    pub fn with_capacity(cap: usize) -> Self {
         Self {
-            map: HashMap::with_capacity(cap + cap / 10 + fail_pin_cap),
+            map: HashMap::with_capacity(cap + cap / 10),
             cap,
-            fail_pin_cap,
-            pinned_count: 0,
             last_sweep_slot: 0,
         }
-    }
-
-    pub fn pinned_len(&self) -> usize {
-        self.pinned_count
-    }
-
-    pub fn hot_len(&self) -> usize {
-        self.map.len() - self.pinned_count
     }
 
     pub fn len(&self) -> usize {
@@ -103,7 +84,7 @@ impl HotAccounts {
     /// stake-owned write leaves the cache instead: the stake map owns it now.
     fn write_back(&mut self, pubkey: Pubkey, lamports: u64, slot: u64, owner: &Pubkey) {
         if owner == &STAKE_PROGRAM_ID {
-            self.remove(&pubkey);
+            self.map.remove(&pubkey);
             return;
         }
         match self.map.get_mut(&pubkey) {
@@ -114,23 +95,8 @@ impl HotAccounts {
                 }
             }
             None => {
-                self.map.insert(
-                    pubkey,
-                    Entry {
-                        lamports,
-                        slot,
-                        pinned: false,
-                    },
-                );
+                self.map.insert(pubkey, Entry { lamports, slot });
             }
-        }
-    }
-
-    fn remove(&mut self, pubkey: &Pubkey) {
-        if let Some(entry) = self.map.remove(pubkey)
-            && entry.pinned
-        {
-            self.pinned_count -= 1;
         }
     }
 
@@ -188,56 +154,29 @@ impl HotAccounts {
         }
     }
 
-    /// True when the unpinned population is over the cap plus its slack, or the
-    /// slot floor has passed. Cheap, checked from the slot watch.
+    /// True when the population is over the cap plus its slack, or the slot
+    /// floor has passed. Cheap, checked from the slot watch.
     pub fn sweep_due(&self, slot: u64) -> bool {
-        self.hot_len() > self.cap + self.cap / 10
+        self.map.len() > self.cap + self.cap / 10
             || slot.saturating_sub(self.last_sweep_slot) >= SWEEP_SLOT_FLOOR
     }
 
-    /// Evicts unpinned entries down toward 90% of the cap by dropping the oldest
-    /// by slot. Pinned entries are always kept. Returns the number evicted.
+    /// Evicts entries down toward 90% of the cap by dropping the oldest by slot.
+    /// Returns the number evicted.
     pub fn sweep(&mut self, slot: u64) -> usize {
         self.last_sweep_slot = slot;
         let target = self.cap - self.cap / 10;
-        let hot = self.hot_len();
-        if hot <= target {
+        if self.map.len() <= target {
             return 0;
         }
-        let mut slots: Vec<u64> = self
-            .map
-            .values()
-            .filter(|entry| !entry.pinned)
-            .map(|entry| entry.slot)
-            .collect();
-        // The cutoff leaves `target` newest unpinned entries.
+        let mut slots: Vec<u64> = self.map.values().map(|entry| entry.slot).collect();
+        // The cutoff leaves `target` newest entries.
         let nth = slots.len() - target;
         let (_, cutoff, _) = slots.select_nth_unstable(nth);
         let cutoff = *cutoff;
         let before = self.map.len();
-        self.map
-            .retain(|_, entry| entry.pinned || entry.slot >= cutoff);
+        self.map.retain(|_, entry| entry.slot >= cutoff);
         before - self.map.len()
-    }
-
-    /// Pins a failed block's touched accounts so the DB is never consulted for them.
-    /// Exact: each entry already holds this block's write, and nothing else writes
-    /// it before its next touch. Returns false past the failure-pin cap.
-    pub fn pin_failed(&mut self, pubkeys: &[Pubkey]) -> bool {
-        let newly = pubkeys
-            .iter()
-            .filter(|pubkey| self.map.get(pubkey).is_some_and(|entry| !entry.pinned))
-            .count();
-        if self.pinned_count + newly > self.fail_pin_cap {
-            return false;
-        }
-        self.pinned_count += newly;
-        for pubkey in pubkeys {
-            if let Some(entry) = self.map.get_mut(pubkey) {
-                entry.pinned = true;
-            }
-        }
-        true
     }
 }
 
@@ -257,7 +196,7 @@ mod tests {
     }
 
     fn cache() -> HotAccounts {
-        HotAccounts::with_capacity(4, 8)
+        HotAccounts::with_capacity(4)
     }
 
     #[test]
@@ -323,46 +262,27 @@ mod tests {
     fn stake_owned_write_leaves_the_cache() {
         let mut c = cache();
         c.apply_miss(pk(1), 100, 10, &other(), None);
-        assert!(c.pin_failed(&[pk(1)]));
         // The delta still counts, then the stake map owns the pubkey.
         match c.probe(pk(1), 100, 11, &STAKE_PROGRAM_ID, false) {
             Probe::Hit(d) => assert_eq!(d, 0),
             Probe::Miss => panic!("expected hit"),
         }
         assert!(c.get(&pk(1)).is_none());
-        assert_eq!(c.pinned_len(), 0);
         assert_eq!(c.apply_miss(pk(2), 5, 11, &STAKE_PROGRAM_ID, None), 5);
         assert!(c.is_empty());
     }
 
     #[test]
-    fn sweep_keeps_pinned_and_drops_below_cutoff() {
-        let mut c = HotAccounts::with_capacity(2, 8);
-        // Two pinned, four unpinned at rising slots.
-        c.apply_miss(pk(1), 1, 5, &other(), None);
-        c.apply_miss(pk(2), 1, 6, &other(), None);
-        assert!(c.pin_failed(&[pk(1), pk(2)]));
+    fn sweep_drops_oldest_below_cutoff() {
+        let mut c = HotAccounts::with_capacity(2);
         c.apply_miss(pk(10), 1, 10, &other(), None);
         c.apply_miss(pk(11), 1, 11, &other(), None);
         c.apply_miss(pk(12), 1, 12, &other(), None);
         c.apply_miss(pk(13), 1, 13, &other(), None);
-        assert_eq!(c.hot_len(), 4);
+        assert_eq!(c.len(), 4);
         let evicted = c.sweep(100);
         assert!(evicted >= 1);
-        assert!(c.get(&pk(1)).is_some());
-        assert!(c.get(&pk(2)).is_some());
-        assert_eq!(c.pinned_len(), 2);
+        assert!(c.get(&pk(10)).is_none());
         assert!(c.get(&pk(13)).is_some());
-    }
-
-    #[test]
-    fn pin_failed_respects_cap() {
-        let mut c = HotAccounts::with_capacity(4, 2);
-        c.apply_miss(pk(1), 1, 5, &other(), None);
-        c.apply_miss(pk(2), 1, 6, &other(), None);
-        c.apply_miss(pk(3), 1, 7, &other(), None);
-        assert!(c.pin_failed(&[pk(1), pk(2)]));
-        // Third failure pin exceeds the cap of 2.
-        assert!(!c.pin_failed(&[pk(3)]));
     }
 }
