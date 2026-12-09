@@ -3,7 +3,7 @@
  * Copyright 2025-2026 Triton One Limited. All rights reserved.
  */
 
-use sea_orm::DatabaseConnection;
+use sea_orm::{DatabaseConnection, DbErr};
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
@@ -37,6 +37,12 @@ impl ServiceHealth {
             reasons: Arc::new(Mutex::new(HashSet::from([HealthReason::Startup]))),
             db,
         }
+    }
+
+    /// Writes the initial unhealthy state to the DB, so a database left by an earlier run
+    /// never reads as healthy while this run starts up.
+    pub async fn publish_initial_state(&self) -> Result<(), DbErr> {
+        cloudbreak_core::modules::service_health::update_service_health(&self.db, false).await
     }
 
     /// Returns `true` when there are no active unhealthy reasons, mirroring the

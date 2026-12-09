@@ -130,6 +130,10 @@ pub async fn run(config: &str) -> CloudbreakResult<()> {
     // Service health is tracked as a set of reasons (Startup is set until the startup snapshot is
     // processed; GapFill is set while a gap fill is in progress).
     let health = ServiceHealth::new(db.clone());
+    health
+        .publish_initial_state()
+        .await
+        .expect("Failed to mark the service unhealthy at startup");
 
     let updated_accounts_during_startup =
         UpdatedAccountsDuringStartup::new(snapshot_processing_state.clone(), health.clone());
