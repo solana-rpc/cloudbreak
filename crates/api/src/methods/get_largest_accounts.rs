@@ -2,15 +2,14 @@ use sea_orm::sqlx::{self, Executor, PgConnection, Row};
 use solana_commitment_config::CommitmentLevel;
 use solana_pubkey::Pubkey;
 use solana_rpc_client_api::config::{RpcLargestAccountsConfig, RpcLargestAccountsFilter};
-use solana_rpc_client_api::response::{
-    Response as RpcResponse, RpcAccountBalance, RpcResponseContext,
-};
+use solana_rpc_client_api::response::{Response as RpcResponse, RpcAccountBalance};
 use tokio::time::timeout;
 use tracing::Instrument;
 
 use crate::error::RpcError;
 use crate::http::CloudbreakRpcState;
 use crate::methods::resolve_commitment;
+use crate::methods::version::response_context;
 use crate::{db_query, metrics};
 
 #[tracing::instrument(name = "get_largest_accounts_rpc", skip_all)]
@@ -85,10 +84,7 @@ pub async fn get_largest_accounts(
         .collect::<Result<Vec<_>, RpcError>>()?;
 
     Ok(RpcResponse {
-        context: RpcResponseContext {
-            slot: latest_slot,
-            api_version: None,
-        },
+        context: response_context(latest_slot),
         value,
     })
 }

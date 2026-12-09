@@ -2,7 +2,7 @@
 
 ## Report a vulnerability
 
-Report security issues privately through GitHub: open the repository's **Security** tab and select **Report a vulnerability**. Do not open a public issue, pull request or discussion for a security problem.
+Report security issues privately through GitHub: open the repository's **Security** tab and select **Report a vulnerability**, or go straight to the [private vulnerability report form](https://github.com/solana-rpc/cloudbreak/security/advisories/new). Do not open a public issue, pull request or discussion for a security problem.
 
 Include what you can:
 

@@ -1,6 +1,6 @@
 [package]
 name = "cloudbreak-snapshot"
-version = "0.1.0"
+version.workspace = true
 publish = false
 edition = "2024"
 license.workspace = true
@@ -15,6 +15,10 @@ authors = [
   "Daniel Urgell",
   "Mateusz Mroz",
 ]
+
+# The release and toolchain scripts read the Agave version from solana-runtime in Cargo.lock.
+[package.metadata.cargo-shear]
+ignored = ["solana-runtime"]
 
 [dependencies]
 agave-fs = { workspace = true }

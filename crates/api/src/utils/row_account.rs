@@ -52,6 +52,8 @@ mod tests {
         let pubkey = Pubkey::new_unique();
         let owner = Pubkey::new_unique();
         let data: Vec<u8> = (0..=255).cycle().take(1000).collect();
+        // Needs a non-MAX rent_epoch; `new_with_shared_data` forces u64::MAX.
+        #[allow(deprecated)]
         let owned = AccountSharedData::create_from_existing_shared_data(
             42,
             Arc::new(data.clone()),

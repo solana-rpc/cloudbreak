@@ -73,6 +73,7 @@ pub async fn run(config: &str) -> cloudbreak_core::Result<()> {
         .map_err(|err| {
             anyhow::anyhow!("failed to create index listener database connection: {err}")
         })?;
+    methods::version::load(&database).await;
 
     let query_tracker_client: Option<QueryTrackerClient> = match &config.query_tracker_client {
         Some(qt_config) => {

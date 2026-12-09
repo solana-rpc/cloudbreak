@@ -1,6 +1,6 @@
 [package]
 name = "integration_tests"
-version = "0.1.0"
+version.workspace = true
 publish = false
 edition = "2024"
 license.workspace = true
@@ -19,9 +19,11 @@ authors = [
 [dependencies]
 anyhow = { workspace = true }
 base64 = { workspace = true }
+blake3 = { workspace = true }
 bs58 = "0.5"
 chrono = "0.4"
 clap = { version = "4", features = ["derive"] }
+cloudbreak-core = { workspace = true }
 futures = { workspace = true }
 hex = "0.4"
 rand = { workspace = true }

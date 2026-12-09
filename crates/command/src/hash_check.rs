@@ -16,6 +16,7 @@ use solana_pubkey::Pubkey;
 use std::{
     collections::HashMap,
     io::Write,
+    ops::ControlFlow,
     path::{Path, PathBuf},
 };
 
@@ -300,18 +301,21 @@ fn scan_to_prefix_files(
             );
         }
 
-        let af = AccountsFile::new_for_startup(
+        let af = AccountsFile::open_append_vec(
             FileInfo::new_from_path(&file_data.path)
                 .map_err(|e| anyhow::anyhow!("{:?}: {:?}", file_data.path, e))?,
         )
         .map_err(|e| anyhow::anyhow!("{:?}: {:?}", file_data.path, e))?;
 
         let mut offsets = Vec::new();
-        af.scan_accounts_without_data(|offset, _| offsets.push(offset))
-            .map_err(|e| anyhow::anyhow!("scan: {:?}", e))?;
+        af.scan_accounts_without_data(|offset, _| {
+            offsets.push(offset);
+            ControlFlow::Continue(())
+        })
+        .map_err(|e| anyhow::anyhow!("scan: {:?}", e))?;
 
         for offset in offsets {
-            af.get_stored_account_callback(offset, |account| {
+            let read = af.get_stored_account_callback(offset, |account| {
                 let pubkey = account.pubkey().to_bytes();
                 let pfx = u16::from_be_bytes([pubkey[0], pubkey[1]]);
                 if let Some(target) = only_prefix
@@ -343,6 +347,7 @@ fn scan_to_prefix_files(
                 let _ = w.write_all(&account.lamports.to_le_bytes());
                 let _ = w.write_all(&h);
             });
+            read.map_err(|e| anyhow::anyhow!("Failed to read account at {offset}: {e:?}"))?;
         }
     }
 
