@@ -9,9 +9,11 @@ use cloudbreak_core::{
     Result, SnapshotConfig,
     modules::{
         account_owner_map::AccountOwnerMap,
+        largest_accounts::LargestAccounts,
         mint_cache::MintCache,
         non_circulating::NonCirculatingTracker,
         supply::{self, SupplyTracker},
+        token_largest_accounts::TokenLargestAccounts,
     },
 };
 use sea_orm::DatabaseConnection;
@@ -34,7 +36,6 @@ use crate::{
 
 pub mod accountsdb_helpers;
 mod db_queries;
-pub use db_queries::{create_lamports_index, create_token_mint_amount_index};
 pub mod lt_hash;
 pub mod metrics;
 pub mod sidecar;
@@ -59,6 +60,8 @@ pub async fn run(
     non_circulating: NonCirculatingTracker,
     supply_tracker: SupplyTracker,
     mint_cache: MintCache,
+    token_largest_accounts: TokenLargestAccounts,
+    largest_accounts: LargestAccounts,
 ) -> Result<()> {
     let start_time = Instant::now();
 
@@ -125,12 +128,14 @@ pub async fn run(
     db_queries::clean_up_duplicated_accounts(&database).await?;
     db_queries::clean_up_closed_accounts(&database).await?;
     db_queries::create_database_indexes(&database, &config.pg_indexes).await?;
-    if config.token_largest_accounts_enabled() {
-        db_queries::create_token_mint_amount_index(&database, "snapshot_accounts").await?;
-    }
-    if config.largest_accounts_enabled() {
-        db_queries::create_lamports_index(&database, "snapshot_accounts").await?;
-    }
+    token_largest_accounts
+        .indexer()
+        .create_index(&database, "snapshot_accounts")
+        .await?;
+    largest_accounts
+        .indexer()
+        .create_index(&database, "snapshot_accounts")
+        .await?;
 
     // Membership flips first: every supply commit reads its running sum.
     non_circulating

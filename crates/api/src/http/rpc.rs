@@ -517,7 +517,7 @@ async fn process_single_request(
         }
         "getLargestAccounts" => {
             // Disabled method: clean JSON-RPC "Method not found".
-            if !state.largest_accounts_supported {
+            if !state.largest_accounts.api().is_enabled() {
                 return make_rpc_error_response(id, &RpcError::MethodNotFound);
             }
 
@@ -559,7 +559,7 @@ async fn process_single_request(
         }
         "getTokenLargestAccounts" => {
             // Disabled method: clean JSON-RPC "Method not found".
-            if !state.token_largest_accounts_supported {
+            if !state.token_largest_accounts.api().is_enabled() {
                 return make_rpc_error_response(id, &RpcError::MethodNotFound);
             }
 

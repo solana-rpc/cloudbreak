@@ -83,9 +83,11 @@ include = ["Stake11111111111111111111111111111111111111"]
 # getTokenLargestAccounts and getLargestAccounts read their own indexes. Each section creates
 # its indexes on `accounts` at startup and on `snapshot_accounts` at the snapshot load, so turn
 # it on before a reindex. Enable the same section on the API.
-# [token-largest-accounts]   # (token_mint, amount) on token accounts; needs both token programs indexed
+# (token_mint, amount) on token accounts; needs both token programs indexed.
+# [token-largest-accounts]
 # enabled = true
-# [largest-accounts]         # lamports on all accounts; needs [programs] unfiltered and [supply]
+# lamports on all accounts; needs [programs] unfiltered and [supply].
+# [largest-accounts]
 # enabled = true
 
 # When set, the indexer runs in consistency-check mode: it indexes until the

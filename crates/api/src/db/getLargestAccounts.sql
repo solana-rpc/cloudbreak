@@ -3,7 +3,7 @@
  * Copyright 2025-2026 Triton One Limited. All rights reserved.
  */
 
--- $1 = slot bound, $2 = true to drop the non-circulating members (filter: circulating), else false.
+-- $1 = slot bound (bigint), $2 = true to drop the non-circulating members (filter: circulating), else false.
 -- Each table walks its lamports index from the top and keeps the newest version per account.
 -- Order matches Agave: lamports DESC, then pubkey DESC.
 SELECT

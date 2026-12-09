@@ -6,8 +6,9 @@
 use cloudbreak_core::{
     IndexConfig, SnapshotConfig,
     modules::{
-        account_owner_map::AccountOwnerMap, mint_cache::MintCache,
-        non_circulating::NonCirculatingTracker, supply::SupplyTracker,
+        account_owner_map::AccountOwnerMap, largest_accounts::LargestAccounts,
+        mint_cache::MintCache, non_circulating::NonCirculatingTracker, supply::SupplyTracker,
+        token_largest_accounts::TokenLargestAccounts,
     },
 };
 use std::sync::{Arc, Mutex};
@@ -43,6 +44,8 @@ pub async fn process_snapshot_if_needed(
     non_circulating: NonCirculatingTracker,
     supply_tracker: SupplyTracker,
     mint_cache: MintCache,
+    token_largest_accounts: TokenLargestAccounts,
+    largest_accounts: LargestAccounts,
 ) {
     let snapshot_config = match config.snapshot {
         Some(snapshot_config) => snapshot_config,
@@ -85,8 +88,6 @@ pub async fn process_snapshot_if_needed(
                 programs: config.programs,
                 pg_indexes: snapshot_config.pg_indexes,
                 vote_accounts: config.vote_accounts,
-                largest_accounts: config.largest_accounts,
-                token_largest_accounts: config.token_largest_accounts,
             },
             Some(slot),
             Some(metrics::METRICS_REGISTRY.clone()),
@@ -95,6 +96,8 @@ pub async fn process_snapshot_if_needed(
             non_circulating,
             supply_tracker,
             mint_cache,
+            token_largest_accounts,
+            largest_accounts,
         )
         .await;
 

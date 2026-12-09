@@ -3,7 +3,7 @@
  * Copyright 2025-2026 Triton One Limited. All rights reserved.
  */
 
--- $1 = mint (bytea literal), $2 = slot bound. Returns pubkey and token_amount_key (amount - 2^63).
+-- $1 = mint (bytea), $2 = slot bound (bigint). Returns pubkey and token_amount_key (amount - 2^63).
 -- Each table walks its (token_mint, amount) index from the top and keeps the newest version per account.
 -- Order matches Agave: amount DESC, then pubkey DESC.
 SELECT

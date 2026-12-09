@@ -1,4 +1,4 @@
-use sea_orm::sqlx::{self, Executor, PgConnection, Row};
+use sea_orm::sqlx::{self, PgConnection, Row};
 use solana_commitment_config::CommitmentLevel;
 use solana_pubkey::Pubkey;
 use solana_rpc_client_api::config::{RpcLargestAccountsConfig, RpcLargestAccountsFilter};
@@ -41,23 +41,37 @@ pub async fn get_largest_accounts(
         return Err(state.node_unhealthy());
     }
 
-    let sql = match config.filter {
-        None => include_str!("../db/getLargestAccounts.sql").replace("$2", "false"),
+    // `None` for the non-circulating query, which takes no circulating flag.
+    let (template, circulating) = match config.filter {
+        None => (include_str!("../db/getLargestAccounts.sql"), Some(false)),
         Some(RpcLargestAccountsFilter::Circulating) => {
-            include_str!("../db/getLargestAccounts.sql").replace("$2", "true")
+            (include_str!("../db/getLargestAccounts.sql"), Some(true))
         }
-        Some(RpcLargestAccountsFilter::NonCirculating) => {
-            include_str!("../db/getLargestNonCirculatingAccounts.sql").to_string()
-        }
+        Some(RpcLargestAccountsFilter::NonCirculating) => (
+            include_str!("../db/getLargestNonCirculatingAccounts.sql"),
+            None,
+        ),
     };
-    let sql = sql.replace("$1", &latest_slot.to_string());
-    let sql = db_query::add_trace_traceparent_to_query(&sql);
+    let traceparent = db_query::traceparent_comment();
+    let sql = match &traceparent {
+        Some(comment) => format!("{comment} {template}"),
+        None => template.to_string(),
+    };
 
     tracing::debug!(target: "get_largest_accounts_sql", "## sql: {}", sql);
 
+    // A traced query has unique text, so caching its statement would only evict others.
+    let query = sqlx::query(&sql)
+        .persistent(traceparent.is_none())
+        .bind(latest_slot as i64);
+    let query = match circulating {
+        Some(circulating) => query.bind(circulating),
+        None => query,
+    };
+
     let rows = timeout(state.queries_timeout, async {
         let span = tracing::info_span!("get_largest_accounts_db");
-        conn.fetch_all(sqlx::raw_sql(&sql)).instrument(span).await
+        query.fetch_all(&mut *conn).instrument(span).await
     })
     .await
     .map_err(|_elapsed| {

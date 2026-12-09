@@ -4,7 +4,7 @@
  */
 
 use sea_orm::sqlx::Row;
-use sea_orm::sqlx::{self, Executor, PgConnection};
+use sea_orm::sqlx::{self, PgConnection};
 use solana_account_decoder::parse_token::token_amount_to_ui_amount_v3;
 use solana_commitment_config::{CommitmentConfig, CommitmentLevel};
 use solana_pubkey::Pubkey;
@@ -44,19 +44,24 @@ pub async fn get_token_largest_accounts(
         .latest_slot_and_block_time_on(commitment, &mut conn)
         .await?;
 
-    let mint_sql = include_str!("../db/getAccountInfo.sql");
-    let mint_hex = format!("'\\x{}'::bytea", hex::encode(pubkey.as_ref()));
-    let mint_sql = mint_sql.replace("$1", &mint_hex);
-    let mint_sql = mint_sql.replace("$2", &latest_slot.to_string());
-    let mint_sql = db_query::add_trace_traceparent_to_query(&mint_sql);
+    let template = include_str!("../db/getAccountInfo.sql");
+    let traceparent = db_query::traceparent_comment();
+    let mint_sql = match &traceparent {
+        Some(comment) => format!("{comment} {template}"),
+        None => template.to_string(),
+    };
 
     tracing::debug!(target: "get_token_mint_sql", "## sql: {}", mint_sql);
 
+    // A traced query has unique text, so caching its statement would only evict others.
+    let mint_query = sqlx::query(&mint_sql)
+        .persistent(traceparent.is_none())
+        .bind(pubkey.to_bytes().to_vec())
+        .bind(latest_slot as i64);
+
     let mint_rows = timeout(state.queries_timeout, async {
         let span = tracing::info_span!("get_token_mint_db");
-        conn.fetch_all(sqlx::raw_sql(&mint_sql))
-            .instrument(span)
-            .await
+        mint_query.fetch_all(&mut *conn).instrument(span).await
     })
     .await
     .map_err(|_elapsed| {
@@ -97,7 +102,7 @@ pub async fn get_token_largest_accounts(
         });
     }
 
-    let rows = top_holders(state, &mut conn, &mint_hex, latest_slot).await?;
+    let rows = top_holders(state, &mut conn, &pubkey, latest_slot).await?;
 
     Ok(RpcResponse {
         context: response_context(latest_slot),
@@ -115,19 +120,26 @@ pub async fn get_token_largest_accounts(
 async fn top_holders(
     state: &CloudbreakRpcState,
     conn: &mut PgConnection,
-    mint_hex: &str,
+    mint: &Pubkey,
     latest_slot: u64,
 ) -> Result<Vec<(Pubkey, u64)>, RpcError> {
-    let sql = include_str!("../db/getTokenLargestAccounts.sql");
-    let sql = sql.replace("$1", mint_hex);
-    let sql = sql.replace("$2", &latest_slot.to_string());
-    let sql = db_query::add_trace_traceparent_to_query(&sql);
+    let traceparent = db_query::traceparent_comment();
+    let template = include_str!("../db/getTokenLargestAccounts.sql");
+    let sql = match &traceparent {
+        Some(comment) => format!("{comment} {template}"),
+        None => template.to_string(),
+    };
 
     tracing::debug!(target: "get_token_largest_accounts_sql", "## sql: {}", sql);
 
+    let query = sqlx::query(&sql)
+        .persistent(traceparent.is_none())
+        .bind(mint.to_bytes().to_vec())
+        .bind(latest_slot as i64);
+
     let holder_rows = timeout(state.queries_timeout, async {
         let span = tracing::info_span!("get_token_largest_accounts_db");
-        conn.fetch_all(sqlx::raw_sql(&sql)).instrument(span).await
+        query.fetch_all(conn).instrument(span).await
     })
     .await
     .map_err(|_elapsed| {

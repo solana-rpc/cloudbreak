@@ -517,6 +517,18 @@ pub struct TokenLargestAccountsConfig {
 }
 
 impl TokenLargestAccountsConfig {
+    /// On the API, the indexer must index both token programs, or the top 20 misses accounts.
+    pub fn check_required_api_modules(&self, indexer_filter: &AccountSelectorConfig) -> Result<()> {
+        if !self.enabled {
+            return Ok(());
+        }
+        anyhow::ensure!(
+            indexer_filter.supports_token_largest_accounts(),
+            "token-largest-accounts requires the indexer to index both token programs"
+        );
+        Ok(())
+    }
+
     /// On the indexer, the index holds the token accounts of both token programs.
     pub fn check_required_indexer_modules(&self, config: &IndexConfig) -> Result<()> {
         if !self.enabled {
@@ -541,14 +553,22 @@ pub struct LargestAccountsConfig {
 
 impl LargestAccountsConfig {
     /// On the API, the `circulating` and `nonCirculating` filters read the `[supply]` module's
-    /// non-circulating member list.
-    pub fn check_required_api_modules(&self, config: &ApiConfig) -> Result<()> {
+    /// non-circulating member list, and the indexer must index every program.
+    pub fn check_required_api_modules(
+        &self,
+        config: &ApiConfig,
+        indexer_filter: &AccountSelectorConfig,
+    ) -> Result<()> {
         if !self.enabled {
             return Ok(());
         }
         anyhow::ensure!(
             config.supply_enabled(),
             "largest-accounts requires [supply] enabled = true"
+        );
+        anyhow::ensure!(
+            indexer_filter.supports_largest_accounts(),
+            "largest-accounts requires the indexer to have an unfiltered [programs] filter"
         );
         Ok(())
     }
@@ -680,12 +700,6 @@ pub struct SnapshotConfig {
     /// Seeds `epoch_stakes` from the snapshot when present with `enabled = true`.
     #[serde(rename = "vote-accounts", default)]
     pub vote_accounts: Option<VoteAccountsConfig>,
-    /// Creates the `snapshot_accounts` index for getLargestAccounts, as on the indexer.
-    #[serde(rename = "largest-accounts", default)]
-    pub largest_accounts: Option<LargestAccountsConfig>,
-    /// Creates the `snapshot_accounts` index for getTokenLargestAccounts, as on the indexer.
-    #[serde(rename = "token-largest-accounts", default)]
-    pub token_largest_accounts: Option<TokenLargestAccountsConfig>,
 }
 
 impl TryLoadConfig for SnapshotConfig {}
@@ -693,18 +707,6 @@ impl TryLoadConfig for SnapshotConfig {}
 impl SnapshotConfig {
     pub fn vote_accounts_enabled(&self) -> bool {
         self.vote_accounts.as_ref().is_some_and(|vote| vote.enabled)
-    }
-
-    pub fn largest_accounts_enabled(&self) -> bool {
-        self.largest_accounts
-            .as_ref()
-            .is_some_and(|gla| gla.enabled)
-    }
-
-    pub fn token_largest_accounts_enabled(&self) -> bool {
-        self.token_largest_accounts
-            .as_ref()
-            .is_some_and(|gtla| gtla.enabled)
     }
 }
 
@@ -2343,17 +2345,52 @@ url = "postgres://localhost/cloudbreak"
     }
 
     #[test]
-    fn api_largest_accounts_requires_supply() {
+    fn api_largest_accounts_sections_check_supply_and_the_indexer_programs() {
+        use crate::utils::token::{LEGACY_TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID};
+        let unfiltered = AccountSelectorConfig::default();
+        let tokens = AccountSelectorConfig {
+            include: vec![
+                PubkeyDef(LEGACY_TOKEN_PROGRAM_ID),
+                PubkeyDef(TOKEN_2022_PROGRAM_ID),
+            ],
+            ..Default::default()
+        };
+        let stake = AccountSelectorConfig {
+            include: vec![PubkeyDef(STAKE_PROGRAM_ID)],
+            ..Default::default()
+        };
+
         let config = api_config("[largest-accounts]\nenabled = true\n").unwrap();
         let gla = config.largest_accounts.clone().unwrap();
         let err = gla
-            .check_required_api_modules(&config)
+            .check_required_api_modules(&config, &unfiltered)
             .unwrap_err()
             .to_string();
         assert!(err.contains("[supply]"), "{err}");
         let config =
             api_config("[largest-accounts]\nenabled = true\n[supply]\nenabled = true\n").unwrap();
-        gla.check_required_api_modules(&config).unwrap();
+        gla.check_required_api_modules(&config, &unfiltered)
+            .unwrap();
+        let err = gla
+            .check_required_api_modules(&config, &tokens)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("unfiltered"), "{err}");
+
+        let gtla = TokenLargestAccountsConfig { enabled: true };
+        gtla.check_required_api_modules(&tokens).unwrap();
+        gtla.check_required_api_modules(&unfiltered).unwrap();
+        let err = gtla
+            .check_required_api_modules(&stake)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("both token programs"), "{err}");
+
+        // A disabled section checks nothing.
+        let off = TokenLargestAccountsConfig { enabled: false };
+        off.check_required_api_modules(&stake).unwrap();
+        let off = LargestAccountsConfig { enabled: false };
+        off.check_required_api_modules(&config, &stake).unwrap();
     }
 
     #[test]

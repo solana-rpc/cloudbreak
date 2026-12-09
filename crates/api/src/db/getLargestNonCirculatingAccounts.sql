@@ -3,7 +3,7 @@
  * Copyright 2025-2026 Triton One Limited. All rights reserved.
  */
 
--- $1 = slot bound. The 20 largest non-circulating members by lamports, newest version per member.
+-- $1 = slot bound (bigint). The 20 largest non-circulating members by lamports, newest version per member.
 -- Order matches Agave: lamports DESC, then pubkey DESC.
 WITH members AS (
     SELECT unnest(n.accounts) AS pubkey

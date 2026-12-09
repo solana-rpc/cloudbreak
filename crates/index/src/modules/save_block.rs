@@ -37,6 +37,8 @@ pub async fn save_block(
         non_circulating,
         supply_tracker,
         mint_cache,
+        token_largest_accounts,
+        largest_accounts,
     } = indexer_state;
 
     let start_time = Instant::now();
@@ -56,6 +58,8 @@ pub async fn save_block(
         non_circulating.clone(),
         supply_tracker.clone(),
         mint_cache.clone(),
+        token_largest_accounts,
+        largest_accounts,
     )
     .await;
 

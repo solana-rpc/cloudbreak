@@ -9,9 +9,11 @@ use cloudbreak_core::{
     modules::{
         account_owner_map::AccountOwnerMap,
         grpc::subscribe_grpc_with_reconnection,
+        largest_accounts::LargestAccounts,
         mint_cache::MintCache,
         non_circulating::NonCirculatingTracker,
         supply::{self, SupplyTracker},
+        token_largest_accounts::TokenLargestAccounts,
     },
 };
 use sea_orm::{ConnectOptions, DatabaseConnection};
@@ -60,6 +62,10 @@ pub struct IndexerState {
     pub supply_tracker: SupplyTracker,
     /// Keeps the `mints` table for the API mint cache. No-op without `[mint-cache]`.
     pub mint_cache: MintCache,
+    /// Creates the getTokenLargestAccounts indexes. No-op without `[token-largest-accounts]`.
+    pub token_largest_accounts: TokenLargestAccounts,
+    /// Creates the getLargestAccounts indexes. No-op without `[largest-accounts]`.
+    pub largest_accounts: LargestAccounts,
 }
 
 pub async fn run(config: &str) -> CloudbreakResult<()> {
@@ -127,12 +133,17 @@ pub async fn run(config: &str) -> CloudbreakResult<()> {
     if let Some(largest_accounts) = &config.largest_accounts {
         largest_accounts.check_required_indexer_modules(&config)?;
     }
-    if config.token_largest_accounts_enabled() {
-        cloudbreak_snapshot::create_token_mint_amount_index(&db, "accounts").await?;
-    }
-    if config.largest_accounts_enabled() {
-        cloudbreak_snapshot::create_lamports_index(&db, "accounts").await?;
-    }
+    let token_largest_accounts =
+        TokenLargestAccounts::from_indexer_config(config.token_largest_accounts.as_ref());
+    let largest_accounts = LargestAccounts::from_indexer_config(config.largest_accounts.as_ref());
+    token_largest_accounts
+        .indexer()
+        .create_index(&db, "accounts")
+        .await?;
+    largest_accounts
+        .indexer()
+        .create_index(&db, "accounts")
+        .await?;
     let mint_cache = MintCache::from_indexer_config(config.mint_cache.as_ref());
 
     // Service health is tracked as a set of reasons (Startup is set until the startup snapshot is
@@ -189,6 +200,8 @@ pub async fn run(config: &str) -> CloudbreakResult<()> {
         non_circulating,
         supply_tracker,
         mint_cache,
+        token_largest_accounts,
+        largest_accounts,
     };
 
     // Used for the hash-checker to signal the main loop to stop
