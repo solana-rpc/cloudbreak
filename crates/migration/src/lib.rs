@@ -25,6 +25,7 @@ mod m20260717_000000_create_supply_tables;
 mod m20260808_000000_largest_accounts_record;
 mod m20261008_000000_create_mints_table;
 mod m20261125_000000_lz4_account_data;
+mod m20261209_000000_create_cleanup_horizon_table;
 
 pub struct Migrator;
 
@@ -50,6 +51,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20260808_000000_largest_accounts_record::Migration),
             Box::new(m20261008_000000_create_mints_table::Migration),
             Box::new(m20261125_000000_lz4_account_data::Migration),
+            Box::new(m20261209_000000_create_cleanup_horizon_table::Migration),
         ]
     }
 }

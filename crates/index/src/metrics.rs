@@ -213,6 +213,15 @@ pub static FINALIZE_SLOT_HANDLER_QUEUE_SIZE: LazyLock<IntGauge> = LazyLock::new(
     .expect("Failed to create finalize slot handler queue size gauge")
 });
 
+/// The newest `cleanup_horizon.h` this process committed. API reads at a lower bound retry.
+pub static CLEANUP_HORIZON_SLOT: LazyLock<IntGauge> = LazyLock::new(|| {
+    IntGauge::new(
+        "cloudbreak_cleanup_horizon_slot",
+        "Newest finalized slot whose cleanup deletes may have run, as committed to cleanup_horizon",
+    )
+    .expect("Failed to create cleanup horizon slot gauge")
+});
+
 pub static CLEANUP_LAG_SLOTS: LazyLock<IntGauge> = LazyLock::new(|| {
     IntGauge::new(
         "cloudbreak_cleanup_lag_slots",
@@ -328,6 +337,7 @@ pub fn register_collectors() {
         register!(MINT_CACHE_DB_WRITE_ERRORS_TOTAL);
         register!(LARGEST_ACCOUNTS_STALE_MINTS);
         register!(CLEANUP_LAG_SLOTS);
+        register!(CLEANUP_HORIZON_SLOT);
         register!(SUPPLY_CACHE_ENTRIES);
         register!(SUPPLY_CACHE_HITS_TOTAL);
         register!(SUPPLY_CACHE_MISSES_TOTAL);

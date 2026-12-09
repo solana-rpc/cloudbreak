@@ -140,7 +140,11 @@ mod tests {
         assert!(handle.is_quiescent(), "the drainer left work behind");
         assert_eq!(
             executor.issued(),
-            vec!["snapshot_accounts:routed", "accounts:routed"]
+            vec![
+                "cleanup_horizon",
+                "snapshot_accounts:routed",
+                "accounts:routed"
+            ]
         );
     }
 
@@ -157,8 +161,8 @@ mod tests {
         assert!(handle.is_quiescent(), "five queued slots, one stored wake");
         assert_eq!(
             executor.issued().len(),
-            10,
-            "one statement per table per slot"
+            15,
+            "the horizon and one statement per table per slot"
         );
     }
 

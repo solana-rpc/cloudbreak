@@ -17,9 +17,15 @@
 //! leaves the mask in place, and a mask in place reads as closed. That is why this needs
 //! ordering and not a transaction.
 //!
-//! This leans on every serving read being a single statement over both tables. That invariant
-//! lives in `crates/api/src/db/*.sql` and the indexer's own readers, and it must be rechecked if
-//! a reader ever splits into two statements.
+//! This leans on every serving read seeing one Postgres snapshot: a single statement over both
+//! tables, or several statements in one repeatable-read transaction. It must be rechecked if a
+//! reader ever splits across two snapshots.
+//!
+//! # The cleanup horizon
+//!
+//! A drain commits `cleanup_horizon.h`, the newest finalized slot of its window, before its first
+//! DELETE. A snapshot that sees one of those deletes therefore also sees `h`, so an API read whose
+//! snapshot shows `h` at or below its slot bound sees no delete of a version it needs.
 
 use std::time::Duration;
 
@@ -41,6 +47,9 @@ const STARTUP_BATCH_SIZE: usize = 500;
 /// Startup one-shot statements in flight at once.
 const STARTUP_CONCURRENCY: usize = 10;
 
+/// Never lowers the horizon, so a repaired slot draining below the frontier leaves it alone.
+const RAISE_HORIZON_SQL: &str = "UPDATE cleanup_horizon SET h = GREATEST(h, $1)";
+
 /// Serializes cleanup statements: the drainer and the startup one-shot delete the same rows.
 static CLEANUP_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -61,7 +70,7 @@ impl CleanupExecutor for DatabaseConnection {
     }
 }
 
-/// Runs one drain against both tables, `snapshot_accounts` first.
+/// Runs one drain against both tables, `snapshot_accounts` first, after the horizon is raised.
 ///
 /// `skip_snapshot` is the startup rule: while the snapshot load is running that table has no
 /// indexes and is still taking rows, so its keys go to the one-shot instead.
@@ -80,6 +89,7 @@ pub async fn drain_all<E: CleanupExecutor>(
 ) -> Result<usize, DbErr> {
     let batch_size = batch_size.max(1);
     let _cleanup_lock = CLEANUP_LOCK.lock().await;
+    raise_horizon(executor, taken.newest_slot, query_timeout).await?;
 
     if !skip_snapshot {
         run_table(
@@ -176,6 +186,7 @@ pub async fn delete_below_uniform_cutoff<E: CleanupExecutor>(
         .collect();
 
     let _cleanup_lock = CLEANUP_LOCK.lock().await;
+    raise_horizon(executor, cutoff, query_timeout).await?;
     let statements: Vec<_> = chunks
         .iter()
         .map(|items| run_startup_statement(executor, items, query_timeout))
@@ -186,6 +197,36 @@ pub async fn delete_below_uniform_cutoff<E: CleanupExecutor>(
         .await;
 
     results.into_iter().sum()
+}
+
+/// Commits `cleanup_horizon.h = max(h, slot)`. The caller runs no DELETE until it returns `Ok`.
+async fn raise_horizon<E: CleanupExecutor>(
+    executor: &E,
+    slot: u64,
+    query_timeout: Duration,
+) -> Result<(), DbErr> {
+    let statement = Statement::from_sql_and_values(
+        sea_orm::DatabaseBackend::Postgres,
+        RAISE_HORIZON_SQL,
+        [Value::BigInt(Some(slot as i64))],
+    );
+    let result = timeout(query_timeout, executor.execute_cleanup(statement))
+        .await
+        .unwrap_or_else(|elapsed| {
+            tracing::error!(target: "finalize_cleanup", "cleanup horizon timeout: {}", elapsed);
+            Err(DbErr::RecordNotUpdated)
+        });
+    match result {
+        Ok(_) => {
+            metrics::CLEANUP_HORIZON_SLOT.set(metrics::CLEANUP_HORIZON_SLOT.get().max(slot as i64));
+            Ok(())
+        }
+        Err(error) => {
+            tracing::error!(target: "finalize_cleanup", "cleanup horizon update to {} failed: {}", slot, error);
+            metrics::increment_db_errors();
+            Err(error)
+        }
+    }
 }
 
 async fn run_startup_statement<E: CleanupExecutor>(
@@ -333,6 +374,13 @@ pub(crate) mod tests {
     impl CleanupExecutor for RecordingExecutor {
         async fn execute_cleanup(&self, statement: Statement) -> Result<u64, DbErr> {
             let sql = statement.sql.clone();
+            if sql == RAISE_HORIZON_SQL {
+                self.issued
+                    .lock()
+                    .expect("lock")
+                    .push("cleanup_horizon".to_string());
+                return Ok(1);
+            }
             let table = if sql.contains("DELETE FROM snapshot_accounts") {
                 "snapshot_accounts"
             } else {
@@ -380,7 +428,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn every_snapshot_statement_runs_before_any_accounts_statement() {
+    async fn the_horizon_then_every_snapshot_statement_runs_before_any_accounts_statement() {
         let executor = RecordingExecutor::default();
         let batch = taken(vec![(routed(1, 1), 100)], vec![(unrouted(2), 100)]);
 
@@ -389,13 +437,14 @@ pub(crate) mod tests {
             .expect("succeeds");
 
         let issued = executor.issued();
-        assert_eq!(issued.len(), 4);
+        assert_eq!(issued.len(), 5);
+        assert_eq!(issued[0], "cleanup_horizon");
         assert!(
-            issued[..2]
+            issued[1..3]
                 .iter()
                 .all(|s| s.starts_with("snapshot_accounts"))
         );
-        assert!(issued[2..].iter().all(|s| s.starts_with("accounts")));
+        assert!(issued[3..].iter().all(|s| s.starts_with("accounts")));
     }
 
     #[tokio::test]
@@ -409,7 +458,10 @@ pub(crate) mod tests {
         assert!(result.is_err());
         assert_eq!(
             executor.issued(),
-            vec!["snapshot_accounts:routed".to_string()],
+            vec![
+                "cleanup_horizon".to_string(),
+                "snapshot_accounts:routed".to_string()
+            ],
             "the mask must not be deleted while the rows it shadows survive"
         );
     }
@@ -428,13 +480,13 @@ pub(crate) mod tests {
             .expect("succeeds");
 
         let issued = executor.issued();
-        assert_eq!(issued.len(), 6, "5 keys at 2 per statement is 3 per table");
+        assert_eq!(issued.len(), 7, "5 keys at 2 per statement is 3 per table");
         assert!(
-            issued[..3]
+            issued[1..4]
                 .iter()
                 .all(|s| s.starts_with("snapshot_accounts"))
         );
-        assert!(issued[3..].iter().all(|s| s.starts_with("accounts")));
+        assert!(issued[4..].iter().all(|s| s.starts_with("accounts")));
     }
 
     #[tokio::test]
@@ -447,7 +499,7 @@ pub(crate) mod tests {
 
         assert!(result.is_err());
         assert_eq!(
-            executor.issued(),
+            executor.issued()[1..],
             vec!["snapshot_accounts:unrouted".to_string(); 3],
             "every snapshot chunk runs, no accounts chunk may follow"
         );
@@ -465,6 +517,9 @@ pub(crate) mod tests {
 
     impl CleanupExecutor for OverlapExecutor {
         async fn execute_cleanup(&self, statement: Statement) -> Result<u64, DbErr> {
+            if statement.sql == RAISE_HORIZON_SQL {
+                return Ok(1);
+            }
             let snapshot = statement.sql.contains("DELETE FROM snapshot_accounts");
             if !snapshot && *self.snapshot_done.lock().expect("lock") < 3 {
                 *self.accounts_started_early.lock().expect("lock") = true;
@@ -534,7 +589,10 @@ pub(crate) mod tests {
             .await
             .expect("succeeds");
 
-        assert_eq!(executor.issued(), vec!["accounts:routed".to_string()]);
+        assert_eq!(
+            executor.issued(),
+            vec!["cleanup_horizon", "accounts:routed"]
+        );
     }
 
     #[tokio::test]
@@ -570,7 +628,10 @@ pub(crate) mod tests {
             .await
             .expect("succeeds");
 
-        assert_eq!(executor.issued(), vec!["snapshot_accounts:unrouted"]);
+        assert_eq!(
+            executor.issued(),
+            vec!["cleanup_horizon", "snapshot_accounts:unrouted"]
+        );
         assert!(executor.last_values()[0].contains("900"));
     }
 
