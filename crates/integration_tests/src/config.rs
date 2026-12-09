@@ -37,6 +37,77 @@ pub struct Config {
     pub print_config: PrintConfig,
     #[serde(default)]
     pub retry_in_place: RetryInPlaceConfig,
+    /// Extra traffic streams that run together with the main one (CLI request type + `[source]`).
+    #[serde(default)]
+    pub streams: Vec<StreamConfig>,
+    #[serde(default)]
+    pub report: ReportConfig,
+}
+
+/// One rate, or a list of rates run one after the other (load levels).
+#[derive(Deserialize, Debug, Clone)]
+#[serde(untagged)]
+pub enum TargetRps {
+    One(f64),
+    Levels(Vec<f64>),
+}
+
+impl TargetRps {
+    pub fn levels(&self) -> Vec<f64> {
+        match self {
+            TargetRps::One(rps) => vec![*rps],
+            TargetRps::Levels(levels) => levels.clone(),
+        }
+    }
+}
+
+#[derive(Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum StreamMode {
+    /// Every request also goes to rpc2 and the responses are compared.
+    Checked,
+    /// Requests go to rpc1 only, to add load.
+    Load,
+}
+
+#[derive(Deserialize, Debug)]
+pub struct StreamConfig {
+    pub request_type: RequestType,
+    pub target_rps: TargetRps,
+    pub mode: StreamMode,
+    pub source: SourceConfig,
+}
+
+/// Metadata for the integration-test report (`report.json` and `report.md`).
+#[derive(Deserialize, Debug)]
+pub struct ReportConfig {
+    #[serde(default = "defaults::report_output_dir")]
+    pub output_dir: String,
+    /// Optional free text about the test machines, written into the report as is.
+    pub environment: Option<String>,
+    #[serde(default)]
+    pub rpc1: CloudbreakConfigPaths,
+    #[serde(default)]
+    pub rpc2: CloudbreakConfigPaths,
+}
+
+impl Default for ReportConfig {
+    fn default() -> Self {
+        Self {
+            output_dir: defaults::report_output_dir(),
+            environment: None,
+            rpc1: CloudbreakConfigPaths::default(),
+            rpc2: CloudbreakConfigPaths::default(),
+        }
+    }
+}
+
+/// Cloudbreak config files of one endpoint; the report lists their non-default keys.
+#[derive(Deserialize, Debug, Default)]
+pub struct CloudbreakConfigPaths {
+    pub api: Option<String>,
+    pub indexer: Option<String>,
+    pub migration: Option<String>,
 }
 
 #[derive(Deserialize, Debug, Clone)]
@@ -52,11 +123,12 @@ pub struct DbCheckConfig {
 
 #[derive(Deserialize, Debug)]
 pub struct BenchmarkConfig {
-    pub target_rps: f64,
+    pub target_rps: TargetRps,
 
     #[serde(default = "defaults::max_in_flight")]
     pub max_in_flight: usize,
 
+    /// Duration of each load level.
     #[serde(default)]
     pub duration_secs: u64,
 
@@ -91,10 +163,12 @@ pub enum SourceConfig {
         min_request_size: Option<u64>,
         max_request_size: Option<u64>,
         encoding: Option<String>,
-        /// Value for the `pool_dedicated` VictoriaLogs filter (e.g. `"liquid"`).
-        /// When omitted, no `pool_dedicated` constraint is added to the query.
+        /// Value for the `pool_dedicated` VictoriaLogs filter. Omit it to read all traffic.
         #[serde(default)]
         pool_dedicated: Option<String>,
+        /// Value for the `b_end` (backend) VictoriaLogs filter. Omit it to read all traffic.
+        #[serde(default)]
+        backend: Option<String>,
         /// If true, when a no-context mismatch is detected, re-sends the request
         /// with `withContext: true` injected and runs slot compensation before
         /// deciding whether it's a real mismatch.
@@ -214,6 +288,9 @@ mod defaults {
     }
     pub fn save_mismatches() -> bool {
         true
+    }
+    pub fn report_output_dir() -> String {
+        "integration_test_report".into()
     }
 }
 

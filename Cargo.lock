@@ -3061,9 +3061,11 @@ version = "0.3.0-dev"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
+ "blake3",
  "bs58",
  "chrono",
  "clap",
+ "cloudbreak-core",
  "futures",
  "hex",
  "rand 0.8.8",
