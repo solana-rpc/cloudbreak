@@ -183,8 +183,10 @@ cargo run -p cloudbreak-migration -- refresh   # Rollback all, reapply
 
 > **⚠️ The database is ephemeral, and each run expects a clean, empty schema.** The main
 > data tables (`accounts`, `snapshot_accounts`, and their partitions) are created as Postgres
-> **`UNLOGGED`** tables — they trade crash-durability for write throughput, so a Postgres
-> crash or restart **truncates** them. Cloudbreak is designed around this: the indexer
+> **`UNLOGGED`** tables — they trade crash-durability for write throughput. A clean stop
+> (smart or fast shutdown) keeps their rows, but crash recovery **truncates** them: an
+> immediate shutdown, a killed postmaster, or the crash of any single backend (for example an
+> OOM kill) empties every unlogged table. Cloudbreak is designed around this: the indexer
 > rebuilds state from the snapshot + live gRPC stream, it does **not** treat the database as
 > durable storage. Because of that, **do not reuse a dirty database between runs** — start each
 > run against a freshly-created, empty schema. Reset with `cargo run -p cloudbreak-migration --
