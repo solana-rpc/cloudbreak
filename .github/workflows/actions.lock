@@ -43,6 +43,8 @@ workflows:
     '.github/workflows/stale.yml':
         - 'actions/stale@v11.0.0'
         - 'step-security/harden-runner@v2.23.0'
+    '.github/workflows/tests-accepted-reset.yml':
+        - 'step-security/harden-runner@v2.23.0'
     '.github/workflows/workflows-lint.yml':
         - 'actions/checkout@v7.0.1'
         - 'step-security/harden-runner@v2.23.0'

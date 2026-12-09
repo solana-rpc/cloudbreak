@@ -28,7 +28,7 @@ Cloudbreak serves Solana account RPC methods (`getProgramAccounts`, `getTokenAcc
 | Lint | `cargo clippy --workspace --all-targets --locked -- -D warnings` |
 | Tests | `cargo nextest run --workspace --locked` |
 | Migrations (needs an empty Postgres in `DATABASE_URL`) | `just migrations` |
-| Check a PR's label and description | `just pr-check <PR number>` |
+| Check a PR's label, description and integration-test report | `just pr-check <PR number>` |
 | Suggest the next version, prepare a release PR, tag a release | `just release-next`, `just release-pr`, `just release-tag` |
 
 Run `just ci` before you push. Tools it needs: cargo-nextest, cargo-deny, cargo-shear, typos, tombi, rumdl.
@@ -37,7 +37,7 @@ Run `just ci` before you push. Tools it needs: cargo-nextest, cargo-deny, cargo-
 
 | If you… | Then… |
 |---|---|
-| Open or update a PR | Follow [docs/agents/open-a-pr.md](docs/agents/open-a-pr.md): title with a scope, one `operator:*` label, every template section. Examples: [docs/contributing/pr-examples.md](docs/contributing/pr-examples.md). |
+| Open or update a PR | Follow [docs/agents/open-a-pr.md](docs/agents/open-a-pr.md): title with a scope, one `operator:*` label, every template section, and the integration-test report of the head commit when `crates/` code changes. Examples: [docs/contributing/pr-examples.md](docs/contributing/pr-examples.md). |
 | Write a changelog line or upgrade notes | Follow [docs/agents/changelog-style.md](docs/agents/changelog-style.md). |
 | Prepare a release | Follow [docs/agents/cut-a-release.md](docs/agents/cut-a-release.md). |
 | Decide if a change is breaking, needs a reindex, or which version bump it gets | [docs/versioning.md](docs/versioning.md). |
