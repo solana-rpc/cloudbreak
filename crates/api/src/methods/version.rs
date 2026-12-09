@@ -11,11 +11,14 @@ use cloudbreak_core::EnvironmentInfo;
 use sea_orm::DatabaseConnection;
 use serde::{Deserialize, Serialize};
 use solana_rpc_client_api::response::{RpcApiVersion, RpcResponseContext};
-use std::sync::OnceLock;
+use std::sync::{Arc, LazyLock, PoisonError, RwLock};
+use std::time::Duration;
 
 const CLOUDBREAK_VERSION: &str = env!("CARGO_PKG_VERSION");
+const VERSION_REFRESH_INTERVAL: Duration = Duration::from_secs(600);
 
-static REPORTED_VERSION: OnceLock<ReportedVersion> = OnceLock::new();
+static REPORTED_VERSION: LazyLock<RwLock<Arc<ReportedVersion>>> =
+    LazyLock::new(|| RwLock::new(Arc::new(compose_version(None))));
 
 /// One version string for `getVersion` and every response's `context.apiVersion`.
 #[derive(Debug, Clone)]
@@ -30,21 +33,42 @@ pub struct RpcVersionInfo {
     pub solana_core: String,
 }
 
-/// Reads the indexer's gRPC version once at startup; later changes need an API restart.
+/// Reads the indexer's gRPC version now and every 10 minutes, so a late indexer or a new Agave version shows up.
 pub async fn load(database: &DatabaseConnection) {
-    let grpc_version = EnvironmentInfo::load_grpc_version(database)
-        .await
-        .unwrap_or_else(|e| {
-            tracing::error!("failed to load the gRPC version, reporting it as unknown: {e}");
-            None
-        });
-    let version = compose_version(grpc_version.as_deref());
-    tracing::info!("reporting version {}", version.solana_core);
-    let _ = REPORTED_VERSION.set(version);
+    refresh(database).await;
+    let database = database.clone();
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(VERSION_REFRESH_INTERVAL);
+        interval.tick().await;
+        loop {
+            interval.tick().await;
+            refresh(&database).await;
+        }
+    });
 }
 
-fn reported_version() -> &'static ReportedVersion {
-    REPORTED_VERSION.get_or_init(|| compose_version(None))
+async fn refresh(database: &DatabaseConnection) {
+    let grpc_version = match EnvironmentInfo::load_grpc_version(database).await {
+        Ok(grpc_version) => grpc_version,
+        Err(e) => {
+            tracing::error!("failed to load the gRPC version, keeping the current one: {e}");
+            return;
+        }
+    };
+    let version = compose_version(grpc_version.as_deref());
+    if version.solana_core != reported_version().solana_core {
+        tracing::info!("reporting version {}", version.solana_core);
+        *REPORTED_VERSION
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = Arc::new(version);
+    }
+}
+
+fn reported_version() -> Arc<ReportedVersion> {
+    REPORTED_VERSION
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
 }
 
 #[tracing::instrument(name = "getVersion", skip_all)]
