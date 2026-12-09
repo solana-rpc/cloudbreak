@@ -43,6 +43,7 @@ pub fn spawn(
         tx,
         Arc::new(AtomicBool::new(false)),
         None,
+        None,
     ));
 
     Some(tokio::spawn(async move {

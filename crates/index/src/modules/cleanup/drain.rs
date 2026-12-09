@@ -12,7 +12,7 @@
 //! errors as the failing table has chunks.
 //!
 //! Not health gated. It publishes no state and deletes only rows the read paths already hide,
-//! and the unhealthy window is a gap fill, which is when the queue holds the most work. This
+//! and the unhealthy window is a hole repair, which is when the queue holds the most work. This
 //! deviates from `docs/feature-guideline.md` rule 8 deliberately.
 
 use std::sync::Arc;

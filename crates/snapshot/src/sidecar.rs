@@ -182,8 +182,8 @@ pub fn snapshot_base_dir(slot: u64) -> PathBuf {
 }
 
 /// Like [`snapshot_base_dir`] but suffixed with a millisecond timestamp (e.g.
-/// `./snapshot_123_1700000000000`). Used by self-healing gap fills so concurrent/sequential
-/// downloads for the same slot never collide on disk.
+/// `./snapshot_123_1700000000000`). Used by the indexer's hole repairs so two downloads for the
+/// same slot never collide on disk.
 pub fn snapshot_base_dir_timestamped(slot: u64) -> PathBuf {
     let timestamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)

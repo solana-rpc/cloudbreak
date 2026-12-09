@@ -439,6 +439,21 @@ pub struct IndexConfig {
         default = "IndexConfig::default_cleanup_batch_size"
     )]
     pub cleanup_batch_size: usize,
+    /// The node is Behind, and unhealthy, while the stream tip is more than this many slots
+    /// above the published confirmed slot.
+    #[serde(
+        rename = "watermark-behind-slots",
+        default = "IndexConfig::default_watermark_behind_slots"
+    )]
+    pub watermark_behind_slots: u64,
+    /// The node is Behind, and unhealthy, while the published confirmed slot has not moved for
+    /// this long and the stream delivered a newer block. The repair ladder starts when it is.
+    #[serde(
+        rename = "watermark-stall",
+        default = "IndexConfig::default_watermark_stall",
+        deserialize_with = "deserialize_duration_required"
+    )]
+    pub watermark_stall: Duration,
     /// The indexer maintains per-mint `getTokenLargestAccounts` tops when this
     /// section is present with `enabled = true`.
     #[serde(rename = "token-largest-accounts")]
@@ -592,6 +607,14 @@ impl IndexConfig {
         500
     }
 
+    const fn default_watermark_behind_slots() -> u64 {
+        8
+    }
+
+    const fn default_watermark_stall() -> Duration {
+        Duration::from_secs(4)
+    }
+
     /// Smallest configured prune interval among the enabled largest-accounts
     /// sections; `None` when neither section is enabled.
     pub fn largest_accounts_prune_interval_slots(&self) -> Option<u64> {
@@ -630,13 +653,12 @@ pub struct SnapshotConfigOnIndexer {
     #[serde(rename = "accounts-file-concurency")]
     pub accounts_file_concurency: Option<usize>,
     /// Enable/disable flags for the indexes created on `snapshot_accounts` after ingest.
-    /// Mirrors `SnapshotConfig.pg_indexes` so a snapshot triggered by the indexer (self-healing,
+    /// Mirrors `SnapshotConfig.pg_indexes` so a snapshot triggered by the indexer (hole repair,
     /// startup processing) uses the same per-index toggles as a stand-alone snapshot run.
     #[serde(rename = "pg-indexes", default)]
     pub pg_indexes: SnapshotPgIndexesConfig,
-    /// Maximum number of consecutive gap-filling iterations that may fail to fetch a covering
-    /// snapshot pair from the tracker before the self-healing task gives up and fails the indexer.
-    /// The counter resets as soon as a snapshot pair is fetched successfully.
+    /// Attempts, 30 s apart, to fetch a snapshot pair that covers a hole in the confirmed chain
+    /// before the indexer gives up and exits.
     #[serde(
         rename = "gap-fill-max-snapshot-retries",
         default = "SnapshotConfigOnIndexer::default_gap_fill_max_snapshot_retries"

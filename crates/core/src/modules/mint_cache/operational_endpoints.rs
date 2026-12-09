@@ -71,7 +71,6 @@ impl MintStore {
 pub struct MintCacheApiSummary {
     status: ApiStatus,
     applied_through: Applied,
-    unhealthy_since: Option<u64>,
     /// The reload waiting for `last_db_slot` to reach its target.
     pending_reload: Option<Reload>,
     immutable: usize,
@@ -93,15 +92,11 @@ impl MintCacheApi {
                 buffer.keys().next_back().copied(),
             )
         };
-        let (unhealthy_since, pending_reload) = {
-            let reloads = inner.reloads();
-            (reloads.unhealthy_since, reloads.pending)
-        };
+        let pending_reload = inner.reloads().pending;
         let state = inner.read();
         Some(MintCacheApiSummary {
             status: state.status,
             applied_through: state.applied.clone(),
-            unhealthy_since,
             pending_reload,
             immutable: state.store.immutable_len(),
             mutable: state.store.mutable_len(),

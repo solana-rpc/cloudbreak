@@ -16,9 +16,14 @@ pub use cloudbreak_core::metrics::{
     SUPPLY_CACHE_MISSES_TOTAL, SUPPLY_DB_MICROSECONDS, SUPPLY_PROBE_MICROSECONDS,
     SUPPLY_SWEEP_MICROSECONDS, TokioTaskCounterGuard,
 };
-use prometheus::{Counter, Histogram, HistogramOpts, HistogramVec, IntGauge, Registry};
+use prometheus::{
+    Counter, Histogram, HistogramOpts, HistogramVec, IntCounterVec, IntGauge, IntGaugeVec, Opts,
+    Registry,
+};
 use std::sync::LazyLock;
 use tracing::error;
+
+use crate::modules::health::HealthState;
 
 pub static DB_ERRORS_THRESHOLD: OnceLock<f64> = OnceLock::new();
 
@@ -164,12 +169,46 @@ pub static GRPC_BUFFER_CHANNEL_SIZE_HISTOGRAM: LazyLock<HistogramVec> = LazyLock
     .expect("Failed to create block size histogram")
 });
 
-pub static GRPC_GAP_ERRORS: LazyLock<Counter> = LazyLock::new(|| {
-    Counter::new(
-        "cloudbreak_grpc_gap_errors",
-        "Number of slot gaps on grpc reconnection",
+/// The confirmed and finalized watermarks the indexer published, by `commitment`.
+pub static WATERMARK_SLOT: LazyLock<IntGaugeVec> = LazyLock::new(|| {
+    IntGaugeVec::new(
+        Opts::new(
+            "cloudbreak_watermark_slot",
+            "Slot the indexer published as confirmed or finalized",
+        ),
+        &["commitment"],
     )
-    .expect("Failed to create GRPC gap errors counter")
+    .expect("Failed to create watermark slot gauge")
+});
+
+/// Blocks written above the confirmed watermark and waiting for a missing parent.
+pub static WATERMARK_HELD_BLOCKS: LazyLock<IntGauge> = LazyLock::new(|| {
+    IntGauge::new(
+        "cloudbreak_watermark_held_blocks",
+        "Blocks written above the confirmed watermark, waiting for a missing parent",
+    )
+    .expect("Failed to create watermark held blocks gauge")
+});
+
+/// Repair steps taken for a hole below held blocks, by `step`.
+pub static WATERMARK_REPAIRS_TOTAL: LazyLock<IntCounterVec> = LazyLock::new(|| {
+    IntCounterVec::new(
+        Opts::new(
+            "cloudbreak_watermark_repairs_total",
+            "Repair steps taken for a hole in the confirmed chain",
+        ),
+        &["step"],
+    )
+    .expect("Failed to create watermark repairs counter")
+});
+
+/// 1 for the indexer's current health state, 0 for the others, by `state`.
+pub static HEALTH_STATE: LazyLock<IntGaugeVec> = LazyLock::new(|| {
+    IntGaugeVec::new(
+        Opts::new("cloudbreak_health_state", "Current indexer health state"),
+        &["state"],
+    )
+    .expect("Failed to create health state gauge")
 });
 
 pub static DB_ERRORS: LazyLock<Counter> = LazyLock::new(|| {
@@ -262,8 +301,16 @@ pub fn record_grpc_buffer_channel_size(size: usize) {
         .observe(size as f64);
 }
 
-pub fn increment_grpc_gap_errors() {
-    GRPC_GAP_ERRORS.inc();
+pub fn set_health_state(current: HealthState) {
+    for state in [
+        HealthState::Rebuilding,
+        HealthState::Serving,
+        HealthState::Behind,
+    ] {
+        HEALTH_STATE
+            .with_label_values(&[state.as_str()])
+            .set(i64::from(state == current));
+    }
 }
 
 pub fn increment_db_errors() {
@@ -310,7 +357,10 @@ pub fn register_collectors() {
         register!(GRPC_BUFFER_CHANNEL_SIZE_HISTOGRAM);
         register!(GRPC_TIMEOUT_ERRORS);
         register!(GRPC_ERRORS);
-        register!(GRPC_GAP_ERRORS);
+        register!(WATERMARK_SLOT);
+        register!(WATERMARK_HELD_BLOCKS);
+        register!(WATERMARK_REPAIRS_TOTAL);
+        register!(HEALTH_STATE);
         register!(DB_ERRORS);
         register!(CLOSED_ACCOUNTS_PER_SLOT_HISTOGRAM);
         register!(INSERT_CLOSED_ACCOUNTS_PER_SLOT_HISTOGRAM);

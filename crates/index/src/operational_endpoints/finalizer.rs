@@ -43,7 +43,7 @@ pub static FINALIZER: OnceLock<SlotFinalizer> = OnceLock::new();
 ///
 /// ### `detail` values
 ///
-/// - `summary` — chain tips (`db`), pause state, `bound`, and `stats` only; no per-slot listings.
+/// - `summary` — chain tips (`db`), `bound`, and `stats` only; no per-slot listings.
 /// - `slots` — adds the `pending` slot list and per-block metadata (`blocks`), without pubkeys.
 /// - `full` — same as `slots`, plus `account_pubkeys`/`closed_pubkeys` when `with_pubkeys=true`.
 ///
@@ -55,8 +55,6 @@ pub static FINALIZER: OnceLock<SlotFinalizer> = OnceLock::new();
 /// ```json
 /// {
 ///   "db": { "confirmed_slot": 300100200, "finalized_slot": 300100168, "finalized_behind_confirmed": 32 },
-///   "paused": false,
-///   "pause_reasons": [],
 ///   "bound": 1000,
 ///   "stats": {
 ///     "blocks_count": 37, "blocks_live": 30, "blocks_repaired": 7,
@@ -109,7 +107,7 @@ pub(crate) async fn handle(query: Option<&str>) -> Result<Response<Full<Bytes>>,
         closed_pubkeys: Option<Vec<Vec<u8>>>,
     }
 
-    let (stats, pause_reasons, pending, raw_blocks) = {
+    let (stats, pending, raw_blocks) = {
         let inner = finalizer.inner.lock().expect("Failed to lock finalizer");
 
         let blocks_count = inner.blocks.len();
@@ -133,12 +131,6 @@ pub(crate) async fn handle(query: Option<&str>) -> Result<Response<Full<Bytes>>,
                 _ => None,
             },
         };
-
-        let pause_reasons: Vec<String> = inner
-            .pause_reasons
-            .iter()
-            .map(|r| r.as_str().to_string())
-            .collect();
 
         let (pending, raw_blocks) = if include_listings {
             let mut pending: Vec<u64> = inner
@@ -195,7 +187,7 @@ pub(crate) async fn handle(query: Option<&str>) -> Result<Response<Full<Bytes>>,
             (None, None)
         };
 
-        (stats, pause_reasons, pending, raw_blocks)
+        (stats, pending, raw_blocks)
     };
 
     // Phase 2 (lock released): base58-encode pubkeys and build the response blocks.
@@ -219,8 +211,6 @@ pub(crate) async fn handle(query: Option<&str>) -> Result<Response<Full<Bytes>>,
     });
 
     let state = FinalizerDebug {
-        paused: !pause_reasons.is_empty(),
-        pause_reasons,
         bound: finalizer.bound,
         stats,
         pending,
@@ -250,11 +240,8 @@ struct FinalizerResponse {
 /// Owned snapshot of the finalizer state for the debug endpoint.
 #[derive(Serialize)]
 struct FinalizerDebug {
-    /// Whether the worker is currently paused (i.e. there is at least one pause reason).
-    paused: bool,
-    /// Active pause reasons (e.g. `"gap_fill"`).
-    pause_reasons: Vec<String>,
-    /// Back-pressure bound: max live pending slots before `note_finalized` blocks.
+    /// Back-pressure bound: max pending slots at or below the confirmed watermark before
+    /// `note_finalized` blocks.
     bound: usize,
     stats: FinalizerStats,
     /// Slots awaiting finalization, ascending. Present only when `detail >= slots`.

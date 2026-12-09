@@ -17,7 +17,7 @@ use solana_pubkey::Pubkey;
 use std::collections::HashMap;
 
 /// One cached account. A zero-lamport entry is a tombstone kept like any other,
-/// carrying the close slot so a later repaired block contributes nothing.
+/// carrying the close slot so a replayed older block contributes nothing.
 #[derive(Clone, Copy, Debug, Serialize)]
 pub struct Entry {
     pub lamports: u64,

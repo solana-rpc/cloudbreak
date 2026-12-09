@@ -279,8 +279,8 @@ impl Pending {
     /// `true` when the drainer should wake.
     ///
     /// The backlog term keeps it draining back to back while it is behind. The count term
-    /// catches the ordinary case. The span term catches an ancestor walk finalizing several
-    /// slots in one call and a gap fill jumping the frontier.
+    /// catches the ordinary case. The span term catches one finalized notification finalizing
+    /// several older slots, and a hole repair jumping the frontier.
     pub(crate) fn should_drain(&self) -> bool {
         let span = self
             .high_water
@@ -693,7 +693,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn interval_trigger_fires_on_slot_span_after_a_gap_fill() {
+    fn interval_trigger_fires_on_slot_span_after_a_hole_repair() {
         let mut pending = Pending::new(10, 0);
         pending.enqueue(100, &[]);
         pending.note_drain();

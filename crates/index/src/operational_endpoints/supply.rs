@@ -50,7 +50,6 @@ pub static SUPPLY: OnceLock<SupplyTracker> = OnceLock::new();
 ///   "slot": 300100200,
 ///   "startup_slot": 300099000,
 ///   "startup_touched": 0,
-///   "gap_closes": 0,
 ///   "hot_entries": 1017342,
 ///   "capacity": 1835008,
 ///   "cap": 1000000,

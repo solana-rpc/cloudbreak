@@ -163,7 +163,7 @@ async fn run(
         if mint_cache.is_enabled() && confirmed_advance(&data, &row) {
             mint_cache
                 .api()
-                .on_confirmed(row.slot as u64, row.blockhash.as_deref(), row.health);
+                .on_confirmed(row.slot as u64, row.blockhash.as_deref());
         }
         // The fed gPA queries must hold a slot before a request can pick that slot.
         if gpa_feed.is_enabled() && slot_advance(&data, &row) {
@@ -176,7 +176,7 @@ async fn run(
             let started = std::time::Instant::now();
             tokio::task::spawn_blocking(move || match row.commitment {
                 COMMITMENT_CONFIRMED => {
-                    feed.on_confirmed(row.slot as u64, row.blockhash.as_deref(), row.health)
+                    feed.on_confirmed(row.slot as u64, row.blockhash.as_deref())
                 }
                 _ => feed.on_finalized(row.slot as u64),
             })

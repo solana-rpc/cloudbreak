@@ -16,7 +16,7 @@ pub(crate) enum BlockKindFilter {
     Repaired,
 }
 
-/// Verbosity for the finalizer / self-healing debug endpoints.
+/// Verbosity for the module debug endpoints.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum DebugDetail {
     Summary,

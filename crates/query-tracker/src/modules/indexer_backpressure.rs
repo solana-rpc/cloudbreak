@@ -11,8 +11,8 @@
 //! on this.
 //!
 //! Two gauges say the indexer is behind, and either one defers.
-//! `cloudbreak_finalize_slot_handler_queue_size` is the finalize backlog, which a gap-fill pause
-//! still builds. `cloudbreak_cleanup_lag_slots` is the cleanup backlog, which is the signal that
+//! `cloudbreak_finalize_slot_handler_queue_size` is the finalize backlog, which a stalled confirmed
+//! watermark still builds. `cloudbreak_cleanup_lag_slots` is the cleanup backlog, which is the signal that
 //! database pressure shows up in once cleanup runs off the finalize worker. Reading only the
 //! first would report "safe" while the cleanup drainer is drowning.
 //!

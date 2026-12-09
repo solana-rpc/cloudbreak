@@ -50,9 +50,9 @@
 //! # Newest slot wins
 //!
 //! Every entry carries the slot of its last write. A write at or below it is
-//! ignored, so a replayed or repaired block never moves an entry backwards. The
-//! clock only advances. A tombstone keeps its stamp for the same reason, and
-//! every later write to that pubkey refreshes it.
+//! ignored, so a replayed block, or a block older than a snapshot seed, never
+//! moves an entry backwards. The clock only advances. A tombstone keeps its
+//! stamp for the same reason, and every later write to that pubkey refreshes it.
 //!
 //! # Ownership of a pubkey in the supply delta
 //!
@@ -81,7 +81,7 @@
 //! [`STAKE_ACCOUNTS_CAPACITY`], which rounds to 2^21 buckets, about 153 MB
 //! [est] against the 1.435M stake accounts measured live. The two expiry sets
 //! hold about 3,134 members [measured], under 0.4 MB. Tombstones stay in the
-//! map after a close so their stamp keeps guarding repaired blocks, and are
+//! map after a close so their stamp keeps guarding older writes, and are
 //! purged at bootstrap.
 
 pub mod lists;

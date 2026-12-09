@@ -257,7 +257,7 @@ pub async fn finalize_and_compare(
         if over {
             continue;
         }
-        crate::indexer::process_update(update, &indexer_state, &db, &config).await;
+        crate::indexer::process_update(update, &indexer_state, &config).await;
     }
 
     loop {

@@ -26,12 +26,12 @@ use tracing::{error, info};
 use crate::metrics::TokioTaskCounterGuard;
 
 mod accounts_owner_map;
+pub mod advancer;
 pub mod finalizer;
 pub mod mint_cache;
 pub mod non_circulating;
 mod params;
 mod prometheus;
-pub mod self_healing;
 pub mod supply;
 
 /// Routes an operational HTTP request to the matching endpoint handler.
@@ -39,7 +39,7 @@ async fn route(req: Request<Incoming>) -> Result<Response<Full<Bytes>>, Infallib
     match req.uri().path() {
         "/metrics" => prometheus::handle(),
         "/debug/modules/finalizer" => finalizer::handle(req.uri().query()).await,
-        "/debug/modules/self_healing" => self_healing::handle(req.uri().query()).await,
+        "/debug/modules/advancer" => advancer::handle().await,
         "/debug/modules/supply" => supply::handle(req.uri().query()),
         "/debug/modules/mint_cache" => mint_cache::handle(req.uri().query()),
         "/debug/modules/non_circulating" => non_circulating::handle(req.uri().query()),

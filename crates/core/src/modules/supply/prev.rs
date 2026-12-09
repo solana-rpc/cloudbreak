@@ -38,14 +38,13 @@ fn parse_pubkey(bytes: Vec<u8>) -> Result<Pubkey, sea_orm::DbErr> {
 }
 
 /// Returns the latest `(lamports, slot)` row by pubkey for every miss account.
-/// No row means a new account. A live block passes its own slot as `below_slot`
-/// so the read skips the block's own row and can overlap the block's inserts. A
-/// repaired block passes `None` and reads the newest row: a gap write already
-/// absorbed by a later live block must come back, so the caller counts zero.
+/// No row means a new account. The read stops below the block's slot, so it
+/// skips the block's own row and the rows written above the confirmed watermark,
+/// and it can overlap the block's inserts.
 pub async fn fetch_prev_balances(
     db: &DatabaseConnection,
     pubkeys: &[Pubkey],
-    below_slot: Option<u64>,
+    below_slot: u64,
     query_timeout: Duration,
 ) -> Result<HashMap<Pubkey, (u64, u64)>, sea_orm::DbErr> {
     let mut out = HashMap::with_capacity(pubkeys.len());
@@ -70,10 +69,7 @@ pub async fn fetch_prev_balances(
             LIMIT 1
         ) prev ON true
         "#,
-        [
-            bytea_array(pubkeys),
-            Value::BigInt(Some(below_slot.map_or(i64::MAX, |slot| slot as i64))),
-        ],
+        [bytea_array(pubkeys), Value::BigInt(Some(below_slot as i64))],
     ));
 
     let started = Instant::now();

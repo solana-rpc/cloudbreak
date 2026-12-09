@@ -5,7 +5,8 @@
 
 //! The API side: loads `mints` once the indexer wrote it (`last_db_slot` is set), buffers mint
 //! changes from the gRPC feed, and applies them when the slot syncronizer reports their block
-//! confirmed. After a gap, a background task reloads from `mints` once it covers the gap.
+//! confirmed. After a block missing from the feed, a background task reloads from `mints` once it
+//! covers that block. The indexer never publishes a slot before its rows and mint changes.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
@@ -80,15 +81,12 @@ pub(super) struct Reload {
 pub(super) enum ReloadReason {
     /// A block is missing from the buffer: the gRPC feed lagged or had a gap.
     BlockMissing,
-    /// The indexer is healthy again after a gap repair.
-    HealthRestored,
 }
 
 impl ReloadReason {
     fn label(self) -> &'static str {
         match self {
             Self::BlockMissing => "block_missing",
-            Self::HealthRestored => "health_restored",
         }
     }
 }
@@ -122,10 +120,7 @@ pub(super) struct BufferedBlock {
 
 #[derive(Default)]
 pub(super) struct Reloads {
-    /// `applied` when a confirmed notification first reported the indexer unhealthy. A return to
-    /// healthy asks for a reload of the changes since then.
-    pub(super) unhealthy_since: Option<u64>,
-    /// The reload `on_confirmed` asked for, after a missing block or an indexer gap. The
+    /// The reload `on_confirmed` asked for, after a missing block. The
     /// background task runs it once `last_db_slot` reaches its target, then clears it.
     pub(super) pending: Option<Reload>,
 }
@@ -204,10 +199,10 @@ impl MintCacheApi {
     }
 
     /// Slot syncronizer: a confirmed slot advanced. Applies its buffered mint changes before the
-    /// slot is published. When a block is missing, or the indexer is healthy again after a gap,
-    /// it asks the background task for a reload and returns; requests past the applied slot then
-    /// read mutable mints from Postgres until the reload ran.
-    pub fn on_confirmed(&self, slot: u64, blockhash: Option<&str>, healthy: bool) {
+    /// slot is published. When a block is missing, it asks the background task for a reload and
+    /// returns; requests past the applied slot then read mutable mints from Postgres until the
+    /// reload ran.
+    pub fn on_confirmed(&self, slot: u64, blockhash: Option<&str>) {
         let Some(inner) = &self.0 else {
             return;
         };
@@ -223,21 +218,7 @@ impl MintCacheApi {
         if status == Status::Loading {
             return;
         }
-        let (health_restored_from, reload_pending) = {
-            let mut reloads = inner.reloads();
-            let health_restored_from = match (healthy, reloads.unhealthy_since) {
-                (false, None) => {
-                    reloads.unhealthy_since = Some(applied.slot);
-                    None
-                }
-                (true, Some(since)) => {
-                    reloads.unhealthy_since = None;
-                    Some(since)
-                }
-                _ => None,
-            };
-            (health_restored_from, reloads.pending.is_some())
-        };
+        let reload_pending = inner.reloads().pending.is_some();
 
         if slot > applied.slot
             && !reload_pending
@@ -252,17 +233,6 @@ impl MintCacheApi {
                 after: applied.slot,
                 target: slot,
                 reason: ReloadReason::BlockMissing,
-            });
-        }
-        if let Some(since) = health_restored_from {
-            tracing::info!(
-                since,
-                "indexer healthy again; reloading mints changed since"
-            );
-            inner.request_reload(Reload {
-                after: since,
-                target: slot,
-                reason: ReloadReason::HealthRestored,
             });
         }
         observe_mint_cache_stage(MintCacheSide::Api, "apply", started);

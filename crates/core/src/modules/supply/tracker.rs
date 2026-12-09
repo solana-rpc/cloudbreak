@@ -4,8 +4,7 @@
  */
 
 //! The supply tracker: the running total, the status machine (Bootstrapping,
-//! Live, GapFilling, Stale), the bootstrap window, the gap-close set, and the
-//! hot-accounts cache.
+//! Live, Stale), the bootstrap window, and the hot-accounts cache.
 //!
 //! The block path calls [`SupplyTracker::build_block_pending`], then
 //! [`SupplyTracker::apply_block`] with the stake map's outcome and the block's
@@ -54,7 +53,7 @@ pub enum BlockOutcome {
     Idle,
     /// A bootstrap-window block: touches recorded and the cache warmed.
     Bootstrapping,
-    /// A live or gap-filling block whose delta was computed.
+    /// A live block whose delta was computed.
     Delta { delta: i128 },
     /// The miss read failed after a retry. The tracker is already Stale.
     ReadFailed,
@@ -76,7 +75,6 @@ enum SupplyStatus {
     #[default]
     Bootstrapping,
     Live,
-    GapFilling,
     Stale,
 }
 
@@ -85,7 +83,6 @@ impl SupplyStatus {
         match self {
             Self::Bootstrapping => "bootstrapping",
             Self::Live => "live",
-            Self::GapFilling => "gap_filling",
             Self::Stale => "stale",
         }
     }
@@ -98,7 +95,6 @@ struct SupplyState {
     startup_slot: u64,
     startup_touched: HashMap<Pubkey, TouchedAccount>,
     startup_zero_prev: HashSet<Pubkey>,
-    gap_closes: HashMap<Pubkey, u64>,
     cache: HotAccounts,
 }
 
@@ -117,7 +113,6 @@ pub struct SupplySummary {
     pub slot: u64,
     pub startup_slot: u64,
     pub startup_touched: usize,
-    pub gap_closes: usize,
     pub hot_entries: usize,
     pub capacity: usize,
     pub cap: usize,
@@ -142,7 +137,6 @@ impl SupplyTracker {
                 startup_slot: 0,
                 startup_touched: HashMap::new(),
                 startup_zero_prev: HashSet::new(),
-                gap_closes: HashMap::new(),
                 cache: HotAccounts::with_capacity(cap),
             }),
             block_writes: tokio::sync::Mutex::new(()),
@@ -163,7 +157,6 @@ impl SupplyTracker {
             slot: state.slot,
             startup_slot: state.startup_slot,
             startup_touched: state.startup_touched.len(),
-            gap_closes: state.gap_closes.len(),
             hot_entries: state.cache.len(),
             capacity: state.cache.capacity(),
             cap: state.cache.cap(),
@@ -242,33 +235,6 @@ impl SupplyTracker {
         Some(inner.commit(&state))
     }
 
-    pub fn is_gap_filling(&self) -> bool {
-        let Some(inner) = &self.0 else { return false };
-        inner.state().status == SupplyStatus::GapFilling
-    }
-
-    pub fn mark_gap(&self) -> bool {
-        let Some(inner) = &self.0 else {
-            return false;
-        };
-        let mut state = inner.state();
-        if state.status != SupplyStatus::Live {
-            return false;
-        }
-        state.status = SupplyStatus::GapFilling;
-        true
-    }
-
-    pub fn finish_gap(&self) {
-        let Some(inner) = &self.0 else { return };
-        let mut state = inner.state();
-        if state.status == SupplyStatus::GapFilling {
-            state.status = SupplyStatus::Live;
-            // The repaired range is applied, so the gap-close skips are void.
-            state.gap_closes.clear();
-        }
-    }
-
     /// Runs the cache sweep when it is due. Called from the slot watch off the
     /// block path. Updates the cache gauges.
     pub fn sweep_if_due(&self, slot: u64) {
@@ -301,13 +267,12 @@ impl SupplyTracker {
 
     /// The per-block delta path, run together with the block's row writes.
     /// Phase one probes the cache under the state mutex. The miss read then
-    /// resolves the rest. A live block's writes start after phase one and
-    /// overlap the read. A repaired block's writes wait for the read, because
-    /// that read is unbounded. Returns the outcome and the writes' result.
+    /// resolves the rest, below the block's slot, so it overlaps the writes.
+    /// Blocks arrive in confirmed-chain order. Returns the outcome and the
+    /// writes' result.
     pub async fn apply_block(
         &self,
         slot: u64,
-        is_repaired: bool,
         pending: Vec<Pending>,
         stake: &StakeBlock,
         block_writes: impl Future<Output = bool>,
@@ -318,7 +283,7 @@ impl SupplyTracker {
         let started = Instant::now();
         let _write_guard = inner.block_writes.lock().await;
 
-        let (outcome, misses) = inner.probe_block(slot, is_repaired, pending, stake);
+        let (outcome, misses) = inner.probe_block(slot, pending, stake);
 
         let resolve = async {
             let BlockOutcome::Delta { mut delta } = outcome else {
@@ -327,8 +292,7 @@ impl SupplyTracker {
             if !misses.is_empty() {
                 metrics::SUPPLY_CACHE_MISSES_TOTAL.inc_by(misses.len() as u64);
                 let pubkeys: Vec<Pubkey> = misses.iter().map(|p| p.pubkey).collect();
-                let below_slot = (!is_repaired).then_some(slot);
-                let prev_map = match inner.fetch_prev_balances(slot, &pubkeys, below_slot).await {
+                let prev_map = match inner.fetch_prev_balances(slot, &pubkeys).await {
                     Some(map) => map,
                     None => return BlockOutcome::ReadFailed,
                 };
@@ -345,10 +309,6 @@ impl SupplyTracker {
             BlockOutcome::Delta { delta }
         };
 
-        if is_repaired {
-            let outcome = resolve.await;
-            return (outcome, block_writes.await);
-        }
         tokio::join!(resolve, block_writes)
     }
 
@@ -382,7 +342,6 @@ impl Inner {
     fn probe_block(
         &self,
         slot: u64,
-        is_repaired: bool,
         pending: Vec<Pending>,
         stake: &StakeBlock,
     ) -> (BlockOutcome, Vec<Pending>) {
@@ -410,17 +369,11 @@ impl Inner {
                 return (BlockOutcome::Bootstrapping, Vec::new());
             }
             SupplyStatus::Stale => return (BlockOutcome::Idle, Vec::new()),
-            SupplyStatus::Live | SupplyStatus::GapFilling => {}
+            SupplyStatus::Live => {}
         }
-        // A replayed live block was already counted.
-        if !is_repaired && slot <= state.slot {
+        // A replayed block was already counted.
+        if slot <= state.slot {
             return (BlockOutcome::Idle, Vec::new());
-        }
-        if !is_repaired && state.status == SupplyStatus::GapFilling {
-            for p in pending.iter().filter(|p| p.lamports == 0) {
-                let closed = state.gap_closes.entry(p.pubkey).or_insert(slot);
-                *closed = (*closed).max(slot);
-            }
         }
 
         let mut delta: i128 = stake.delta;
@@ -431,15 +384,6 @@ impl Inner {
                 continue;
             }
             let zero_prev = state.startup_zero_prev.remove(&p.pubkey);
-            if is_repaired
-                && !zero_prev
-                && state
-                    .gap_closes
-                    .get(&p.pubkey)
-                    .is_some_and(|closed_slot| *closed_slot >= slot)
-            {
-                continue;
-            }
             match state
                 .cache
                 .probe(p.pubkey, p.lamports, slot, &p.owner, zero_prev)
@@ -462,9 +406,8 @@ impl Inner {
         &self,
         slot: u64,
         pubkeys: &[Pubkey],
-        below_slot: Option<u64>,
     ) -> Option<HashMap<Pubkey, (u64, u64)>> {
-        let read = || prev::fetch_prev_balances(&self.db, pubkeys, below_slot, self.query_timeout);
+        let read = || prev::fetch_prev_balances(&self.db, pubkeys, slot, self.query_timeout);
         match read().await {
             Ok(map) => return Some(map),
             Err(first) => {
@@ -483,7 +426,7 @@ impl Inner {
 
     fn mark_stale(&self) -> bool {
         let mut state = self.state();
-        if !matches!(state.status, SupplyStatus::Live | SupplyStatus::GapFilling) {
+        if state.status != SupplyStatus::Live {
             return false;
         }
         state.status = SupplyStatus::Stale;
@@ -499,14 +442,9 @@ impl Inner {
         }
         match state.status {
             SupplyStatus::Bootstrapping | SupplyStatus::Stale => None,
-            SupplyStatus::GapFilling | SupplyStatus::Live => {
+            SupplyStatus::Live => {
                 state.total = (state.total as i128 + block_delta) as u64;
-                if state.status == SupplyStatus::Live {
-                    let commit = self.commit(&state);
-                    Some(commit)
-                } else {
-                    None
-                }
+                Some(self.commit(&state))
             }
         }
     }
@@ -619,7 +557,7 @@ mod tests {
     }
 
     #[test]
-    fn replayed_live_block_is_idle_and_repaired_block_is_not() {
+    fn replayed_block_is_idle() {
         let t = live_tracker();
         let inner = t.0.as_deref().unwrap();
         inner.commit_block(200, 0);
@@ -630,27 +568,13 @@ mod tests {
         }];
         let stake = StakeBlock::default();
         assert!(matches!(
-            inner.probe_block(200, false, pending.clone(), &stake).0,
+            inner.probe_block(200, pending.clone(), &stake).0,
             BlockOutcome::Idle
         ));
         assert!(matches!(
-            inner.probe_block(150, true, pending, &stake).0,
+            inner.probe_block(201, pending, &stake).0,
             BlockOutcome::Delta { .. }
         ));
-    }
-
-    #[test]
-    fn gap_transitions_and_finish_clears_closes() {
-        let t = live_tracker();
-        assert!(t.mark_gap());
-        assert!(t.is_gap_filling());
-        {
-            let inner = t.0.as_deref().unwrap();
-            inner.state().gap_closes.insert(pk(3), 150);
-        }
-        t.finish_gap();
-        assert!(!t.is_gap_filling());
-        assert!(t.0.as_deref().unwrap().state().gap_closes.is_empty());
     }
 
     #[test]
@@ -684,7 +608,7 @@ mod tests {
             lamports: 700,
         }];
         assert!(matches!(
-            inner.probe_block(105, false, pending, &stake).0,
+            inner.probe_block(105, pending, &stake).0,
             BlockOutcome::Bootstrapping
         ));
         let commit = t.finish_bootstrap(&balances(&[(pk(1), 200)])).unwrap();
@@ -712,9 +636,9 @@ mod tests {
         let system = Pubkey::default();
 
         let apply = |slot: u64, owner: Pubkey, lamports: u64, prev: Option<(u64, u64)>| {
-            let stake = nc.apply_block(slot, false, &[account(pk(1), owner, lamports)]);
+            let stake = nc.apply_block(slot, &[account(pk(1), owner, lamports)]);
             let pending = t.build_block_pending(&[account(pk(1), owner, lamports)]);
-            let (outcome, misses) = inner.probe_block(slot, false, pending, &stake);
+            let (outcome, misses) = inner.probe_block(slot, pending, &stake);
             let BlockOutcome::Delta { mut delta, .. } = outcome else {
                 panic!("expected a delta");
             };

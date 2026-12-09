@@ -387,20 +387,15 @@ impl NonCirculatingTracker {
     /// every account. Deltas and flips are reported only when Live. Before
     /// that the map is updated silently and the supply tracker records every
     /// touch itself.
-    pub fn apply_block(
-        &self,
-        slot: u64,
-        is_repaired: bool,
-        accounts: &[SubscribeUpdateAccountInfo],
-    ) -> StakeBlock {
+    pub fn apply_block(&self, slot: u64, accounts: &[SubscribeUpdateAccountInfo]) -> StakeBlock {
         let mut block = StakeBlock::default();
         let Some(shared) = self.0.as_deref() else {
             return block;
         };
         let started = Instant::now();
         let state = &mut *shared.state();
-        // A replayed live block was already applied.
-        if !is_repaired && slot <= state.slot {
+        // A replayed block was already applied.
+        if slot <= state.slot {
             return block;
         }
         state.slot = state.slot.max(slot);
@@ -631,18 +626,18 @@ mod tests {
     fn membership_flips_both_ways_and_moves_the_total() {
         let t = live_tracker();
         // Epoch lockup in force: joins.
-        let block = t.apply_block(11, false, &[stake_account(pk(1), 500, 9, 0)]);
+        let block = t.apply_block(11, &[stake_account(pk(1), 500, 9, 0)]);
         assert!(block.members_changed);
         assert!(t.is_non_circulating(&pk(1)));
         assert_eq!(t.total(), Some(500));
         // Balance change while a member: handled, total follows.
-        let block = t.apply_block(12, false, &[stake_account(pk(1), 700, 9, 0)]);
+        let block = t.apply_block(12, &[stake_account(pk(1), 700, 9, 0)]);
         assert!(block.handled.contains(&pk(1)));
         assert_eq!(block.delta, 200);
         assert!(!block.members_changed);
         assert_eq!(t.total(), Some(700));
         // Lockup lifted: leaves.
-        let block = t.apply_block(13, false, &[stake_account(pk(1), 700, 0, 0)]);
+        let block = t.apply_block(13, &[stake_account(pk(1), 700, 0, 0)]);
         assert!(block.members_changed);
         assert!(!t.is_non_circulating(&pk(1)));
         assert_eq!(t.total(), Some(0));
@@ -654,21 +649,20 @@ mod tests {
         // pk(1) expires with the epoch. pk(2) still has its timestamp after.
         t.apply_block(
             11,
-            false,
             &[
                 stake_account(pk(1), 100, 6, 0),
                 stake_account(pk(2), 200, 6, 5000),
             ],
         );
         assert_eq!(t.summary(10).unwrap().by_epoch, 2);
-        let block = t.apply_block(12, false, &[clock_account(clock(12, 6, 2000))]);
+        let block = t.apply_block(12, &[clock_account(clock(12, 6, 2000))]);
         assert_eq!(block.expired, vec![(pk(1), 100)]);
         assert!(t.is_non_circulating(&pk(2)));
         let summary = t.summary(10).unwrap();
         assert_eq!((summary.by_epoch, summary.by_timestamp), (0, 1));
         assert_eq!(t.total(), Some(200));
         // Then the timestamp passes.
-        let block = t.apply_block(13, false, &[clock_account(clock(13, 6, 5000))]);
+        let block = t.apply_block(13, &[clock_account(clock(13, 6, 5000))]);
         assert_eq!(block.expired, vec![(pk(2), 200)]);
         assert_eq!(t.total(), Some(0));
         assert_eq!(t.summary(10).unwrap().by_timestamp, 0);
@@ -677,23 +671,38 @@ mod tests {
     #[test]
     fn clock_never_regresses() {
         let t = live_tracker();
-        t.apply_block(11, false, &[stake_account(pk(1), 100, 5, 3000)]);
-        t.apply_block(12, false, &[clock_account(clock(12, 5, 4000))]);
+        t.apply_block(11, &[stake_account(pk(1), 100, 5, 3000)]);
+        t.apply_block(12, &[clock_account(clock(12, 5, 4000))]);
         assert!(!t.is_non_circulating(&pk(1)));
-        // A repaired block with an older clock cannot bring the member back.
-        t.apply_block(9, true, &[clock_account(clock(9, 5, 100))]);
+        // A replayed block with an older clock cannot bring the member back.
+        t.apply_block(9, &[clock_account(clock(9, 5, 100))]);
         assert_eq!(t.summary(10).unwrap().clock.unwrap().slot, 12);
         assert!(!t.is_non_circulating(&pk(1)));
         // Nor does re-evaluating the account against the current clock.
-        t.apply_block(13, false, &[stake_account(pk(1), 100, 5, 3000)]);
+        t.apply_block(13, &[stake_account(pk(1), 100, 5, 3000)]);
         assert!(!t.is_non_circulating(&pk(1)));
     }
 
     #[test]
     fn stale_write_is_handled_with_zero_delta() {
-        let t = live_tracker();
-        t.apply_block(20, false, &[stake_account(pk(1), 100, 9, 0)]);
-        let block = t.apply_block(15, true, &[stake_account(pk(1), 900, 9, 0)]);
+        let t = NonCirculatingTracker::new();
+        t.seed_account(
+            &CLOCK_SYSVAR_ID,
+            &Pubkey::default(),
+            1,
+            &bincode::serialize(&clock(10, 5, 1000)).unwrap(),
+            10,
+        );
+        // A seed newer than the first live block.
+        t.seed_account(
+            &pk(1),
+            &STAKE_PROGRAM_ID,
+            100,
+            &stake_data(pk(99), 9, 0),
+            20,
+        );
+        assert!(t.finish_bootstrap());
+        let block = t.apply_block(15, &[stake_account(pk(1), 900, 9, 0)]);
         assert!(block.handled.contains(&pk(1)));
         assert_eq!(block.delta, 0);
         assert_eq!(t.total(), Some(100));
@@ -702,7 +711,7 @@ mod tests {
     #[test]
     fn new_stake_pubkey_is_left_to_the_supply_tracker() {
         let t = live_tracker();
-        let block = t.apply_block(11, false, &[stake_account(pk(1), 100, 0, 0)]);
+        let block = t.apply_block(11, &[stake_account(pk(1), 100, 0, 0)]);
         assert!(!block.handled.contains(&pk(1)));
         assert_eq!(block.delta, 0);
     }
@@ -710,13 +719,13 @@ mod tests {
     #[test]
     fn close_is_handled_and_tombstone_keeps_its_stamp() {
         let t = live_tracker();
-        t.apply_block(11, false, &[stake_account(pk(1), 100, 9, 0)]);
-        let block = t.apply_block(12, false, &[system_account(pk(1), 0)]);
+        t.apply_block(11, &[stake_account(pk(1), 100, 9, 0)]);
+        let block = t.apply_block(12, &[system_account(pk(1), 0)]);
         assert!(block.handled.contains(&pk(1)));
         assert_eq!(block.delta, -100);
         assert!(!t.is_non_circulating(&pk(1)));
-        // The tombstone rejects an older repaired write and keeps ownership off.
-        let block = t.apply_block(11, true, &[stake_account(pk(1), 100, 9, 0)]);
+        // A replayed older block changes nothing.
+        let block = t.apply_block(11, &[stake_account(pk(1), 100, 9, 0)]);
         assert!(!block.handled.contains(&pk(1)));
         assert!(!t.is_non_circulating(&pk(1)));
         assert_eq!(t.total(), Some(0));
@@ -727,10 +736,10 @@ mod tests {
         let t = live_tracker();
         let pinned = NON_CIRCULATING_ACCOUNTS[0];
         assert!(t.is_non_circulating(&pinned));
-        let block = t.apply_block(11, false, &[system_account(pinned, 42)]);
+        let block = t.apply_block(11, &[system_account(pinned, 42)]);
         assert!(!block.handled.contains(&pinned));
         assert_eq!(t.total(), Some(42));
-        t.apply_block(12, false, &[system_account(pinned, 0)]);
+        t.apply_block(12, &[system_account(pinned, 0)]);
         assert!(t.is_non_circulating(&pinned));
         assert_eq!(t.total(), Some(0));
     }
@@ -738,7 +747,7 @@ mod tests {
     #[test]
     fn nothing_is_served_before_live() {
         let t = NonCirculatingTracker::new();
-        t.apply_block(11, false, &[stake_account(pk(1), 100, 9, 0)]);
+        t.apply_block(11, &[stake_account(pk(1), 100, 9, 0)]);
         assert!(!t.is_non_circulating(&pk(1)));
         assert_eq!(t.total(), None);
         assert!(t.members().1.is_empty());
@@ -779,7 +788,7 @@ mod tests {
                 unix_timestamp += (next() % 300) as i64;
                 accounts.push(clock_account(clock(slot, epoch, unix_timestamp)));
             }
-            t.apply_block(slot, false, &accounts);
+            t.apply_block(slot, &accounts);
             assert_eq!(t.total().map(u128::from), Some(recomputed_total(&t)));
             let summary = t.summary(0).unwrap();
             assert_eq!(summary.members, t.members().1.len());

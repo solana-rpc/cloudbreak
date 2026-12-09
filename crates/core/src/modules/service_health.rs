@@ -9,7 +9,7 @@
 //! `slots.health` flag are written together in a single transaction so they can
 //! never diverge. It lives in `core` so every service that flips node health
 //! shares one atomic implementation instead of each reimplementing the upsert:
-//! the indexer (startup / gap-fill transitions) and, optionally, the query
+//! the indexer (Rebuilding, Serving and Behind transitions) and, optionally, the query
 //! tracker (draining traffic while `DROP INDEX` holds heavy locks during
 //! eviction).
 

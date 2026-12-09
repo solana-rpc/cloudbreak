@@ -15,7 +15,7 @@ use cloudbreak_core::{
         supply::{self, SupplyTracker},
     },
 };
-use sea_orm::{ConnectOptions, DatabaseConnection};
+use sea_orm::ConnectOptions;
 use std::{
     sync::{Arc, Mutex, atomic::AtomicBool},
     time::Duration,
@@ -26,12 +26,10 @@ use yellowstone_grpc_proto::{
     prelude::UnixTimestamp,
 };
 
+use crate::modules::advancer::{self, Advancer, Trackers, Watermarks};
+use crate::modules::finalize_slot::{SlotFinalizer, UpdatedAccountsDuringStartup};
 use crate::modules::health::ServiceHealth;
 use crate::modules::snapshot::SnapshotProcessingState;
-use crate::modules::{
-    finalize_slot::{SlotFinalizer, UpdatedAccountsDuringStartup},
-    self_healing::SelfHealingState,
-};
 use crate::modules::{
     hash_checker::{self, HashCheckerState},
     panic_handler,
@@ -42,10 +40,10 @@ use crate::{metrics, modules, operational_endpoints};
 pub struct IndexerState {
     /// Used to track the snapshot processing state and only process the snapshot once, and mark the service as healthy once finished
     pub snapshot_processing_state: Arc<Mutex<SnapshotProcessingState>>,
-    /// Used to track the self healing state and check for slot gaps
-    pub self_healing_state: SelfHealingState,
+    /// Owns the confirmed watermark: writes every block and publishes slots in chain order.
+    pub advancer: Advancer,
     /// Owns the confirmed-block map and the ordered finalization queue, and runs the sequential
-    /// finalization worker. Pausing it (during a gap fill) provides bounded back-pressure.
+    /// finalization worker up to the confirmed watermark.
     pub slot_finalizer: SlotFinalizer,
     /// Contains the accounts that were updated during startup for later cleanup.
     /// The goal is to only cleanup `snapshot_accounts` table once the snapshot is processed and db indexes are created.
@@ -125,9 +123,9 @@ pub async fn run(config: &str) -> CloudbreakResult<()> {
     }
     let mint_cache = MintCache::from_indexer_config(config.mint_cache.as_ref());
 
-    // Service health is tracked as a set of reasons (Startup is set until the startup snapshot is
-    // processed; GapFill is set while a gap fill is in progress).
+    // Rebuilding until the startup snapshot is processed, then Serving or Behind.
     let health = ServiceHealth::new(db.clone());
+    let watermarks = Watermarks::new(db.clone(), config.clone(), health.clone());
 
     let updated_accounts_during_startup =
         UpdatedAccountsDuringStartup::new(snapshot_processing_state.clone(), health.clone());
@@ -161,14 +159,29 @@ pub async fn run(config: &str) -> CloudbreakResult<()> {
         db.clone(),
         config.clone(),
         updated_accounts_during_startup.clone(),
-        health.clone(),
+        watermarks.clone(),
         prune_slot_tx,
         cleanup,
     );
 
+    let advancer = Advancer::new(
+        db.clone(),
+        config.clone(),
+        slot_finalizer.clone(),
+        watermarks,
+        Trackers {
+            largest_accounts: largest_accounts.clone(),
+            non_circulating: non_circulating.clone(),
+            supply: supply_tracker.clone(),
+            mint_cache: mint_cache.clone(),
+        },
+        accounts_owner_map.clone(),
+        snapshot_processing_state.clone(),
+    );
+
     let indexer_state = IndexerState {
         snapshot_processing_state: snapshot_processing_state.clone(),
-        self_healing_state: SelfHealingState::new(slot_finalizer.clone(), supply_tracker.clone()),
+        advancer: advancer.clone(),
         slot_finalizer,
         updated_accounts_during_startup,
         finalize_slot_buffer_size: finalize_slot_buffer_size.clone(),
@@ -198,27 +211,25 @@ pub async fn run(config: &str) -> CloudbreakResult<()> {
         hc.spawn_orchestrator();
     }
 
+    let (replay_tx, replay_rx) = tokio::sync::watch::channel(0u64);
     let grpc_handle = subscribe_grpc_with_reconnection(
         config.grpc.clone(),
         CommitmentLevel::Confirmed,
         buffer_channel_tx,
         grpc_cancel.clone(),
         Some(db.clone()),
+        Some(replay_rx),
     );
 
-    let self_healing_fill_gaps_handle = indexer_state
-        .self_healing_state
-        .clone()
-        .fill_gaps(db.clone(), config.clone(), indexer_state.clone())
-        .await;
+    let repair_handle = advancer::spawn_repair_ladder(advancer.clone(), replay_tx);
 
     let _epoch_stakes_handle =
         modules::epoch_stakes::spawn_epoch_stakes_recomputer(db.clone(), config.clone());
 
-    operational_endpoints::self_healing::SELF_HEALING
-        .set(indexer_state.self_healing_state.clone())
+    operational_endpoints::advancer::ADVANCER
+        .set(advancer)
         .ok()
-        .expect("Failed to set self-healing state for debug endpoint");
+        .expect("Failed to set advancer for debug endpoint");
     operational_endpoints::finalizer::FINALIZER
         .set(indexer_state.slot_finalizer.clone())
         .ok()
@@ -240,7 +251,6 @@ pub async fn run(config: &str) -> CloudbreakResult<()> {
         _ = main_loop(
             buffer_channel_rx,
             indexer_state.clone(),
-            db.clone(),
             config.clone(),
             hash_checker_state.clone(),
         ) => {
@@ -268,7 +278,7 @@ pub async fn run(config: &str) -> CloudbreakResult<()> {
                 Err(e) => tracing::error!("GRPC handle panicked: {:?}", e.into_panic()),
             }
         }
-        result = self_healing_fill_gaps_handle => {
+        result = repair_handle => {
             result??;
         }
     }
@@ -279,7 +289,6 @@ pub async fn run(config: &str) -> CloudbreakResult<()> {
 async fn main_loop(
     mut buffer_channel_rx: Receiver<SubscribeUpdate>,
     indexer_state: IndexerState,
-    db: DatabaseConnection,
     config: IndexConfig,
     hash_checker_state: Option<HashCheckerState>,
 ) {
@@ -297,7 +306,7 @@ async fn main_loop(
             }
         }
 
-        process_update(update, &indexer_state, &db, &config).await;
+        process_update(update, &indexer_state, &config).await;
 
         if let Some(hc) = &hash_checker_state
             && hc.should_break()
@@ -310,35 +319,23 @@ async fn main_loop(
 pub async fn process_update(
     update: SubscribeUpdate,
     indexer_state: &IndexerState,
-    db: &DatabaseConnection,
     config: &IndexConfig,
 ) {
     match update.update_oneof {
         Some(UpdateOneof::Block(block)) => {
-            // Confirm slot continuity from the block chain (parent_slot/parent_blockhash). On a
-            // confirmed gap this pauses finalization and queues the range for repair.
-            let slot = block.slot;
-            let Some(late_gap_slot) = indexer_state
-                .self_healing_state
-                .check_slot_gap(
-                    block.slot,
-                    &block.blockhash,
-                    block.parent_slot,
-                    &block.parent_blockhash,
-                )
-                .await
-            else {
-                return;
-            };
-
-            modules::save_block::save_block(block, db, config.clone(), indexer_state.clone()).await;
-
-            if late_gap_slot {
-                indexer_state
-                    .self_healing_state
-                    .resume_after_late_block(slot)
-                    .await;
-            }
+            modules::snapshot::process_snapshot_if_needed(
+                config.clone(),
+                block.slot,
+                &indexer_state.updated_accounts_during_startup,
+                indexer_state.finalize_slot_buffer_size.clone(),
+                indexer_state.accounts_owner_map.clone(),
+                indexer_state.largest_accounts.clone(),
+                indexer_state.non_circulating.clone(),
+                indexer_state.supply_tracker.clone(),
+                indexer_state.mint_cache.clone(),
+            )
+            .await;
+            indexer_state.advancer.save_block(block).await;
         }
         Some(UpdateOneof::Slot(slot_update)) => {
             let slot = slot_update.slot;
@@ -353,8 +350,7 @@ pub async fn process_update(
 
             match commitment {
                 SlotStatus::SlotProcessed | SlotStatus::SlotConfirmed => (),
-                // Enqueue the finalized slot. This blocks while the finalization queue is full,
-                // which provides bounded back-pressure (and pauses while a gap fill is in progress).
+                // Blocks while the finalization queue below the confirmed watermark is full.
                 SlotStatus::SlotFinalized => {
                     indexer_state.slot_finalizer.note_finalized(slot).await;
                 }

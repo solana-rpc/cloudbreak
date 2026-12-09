@@ -400,7 +400,7 @@ pub static CLOUDBREAK_GPA_CACHE_FEED_REQUESTS_TOTAL: LazyLock<IntCounterVec> =
         .unwrap()
     });
 
-/// Feed resets: `grpc_late` (too many confirmed slots wait for gRPC), `chain_broken` or `health_restored`.
+/// Feed resets: `grpc_late` (too many confirmed slots wait for gRPC) or `chain_broken`.
 pub static CLOUDBREAK_GPA_CACHE_FEED_RESETS_TOTAL: LazyLock<IntCounterVec> = LazyLock::new(|| {
     IntCounterVec::new(
         Opts::new(

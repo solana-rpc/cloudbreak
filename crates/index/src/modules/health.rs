@@ -4,76 +4,99 @@
  */
 
 use sea_orm::DatabaseConnection;
-use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
-use crate::db_queries;
+use crate::{db_queries, metrics};
 
-/// Reasons that keep the service marked as unhealthy. The service is reported
-/// healthy on the DB only when there are no active reasons left.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum HealthReason {
-    /// Set while the startup snapshot is still being processed/cleaned up.
-    Startup,
-    /// Set while a gap fill is in progress (finalization paused).
-    /// (Only can be one snapshot filling gaps at a time, which sets this)
-    GapFill,
+/// The node's health. Only `Serving` writes `healthy = true` to `service_health` and `slots.health`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HealthState {
+    /// The startup snapshot is still loading or its leftovers are not cleaned up yet.
+    Rebuilding,
+    /// The confirmed watermark follows the stream tip.
+    Serving,
+    /// The confirmed watermark lags the stream tip, or stopped while the tip moves.
+    Behind,
 }
 
-/// Tracks service health as a set of active "unhealthy" reasons instead of a
-/// single boolean, so that independent subsystems (startup, gap filling) can not
-/// clobber each other's health state.
+impl HealthState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Rebuilding => "rebuilding",
+            Self::Serving => "serving",
+            Self::Behind => "behind",
+        }
+    }
+}
+
+struct HealthFlags {
+    rebuilt: bool,
+    behind: bool,
+}
+
+impl HealthFlags {
+    fn state(&self) -> HealthState {
+        match (self.rebuilt, self.behind) {
+            (false, _) => HealthState::Rebuilding,
+            (true, false) => HealthState::Serving,
+            (true, true) => HealthState::Behind,
+        }
+    }
+}
+
+/// The node's [`HealthState`], written to the DB on every change of `healthy`.
 #[derive(Clone)]
 pub struct ServiceHealth {
-    reasons: Arc<Mutex<HashSet<HealthReason>>>,
+    flags: Arc<Mutex<HealthFlags>>,
     db: DatabaseConnection,
 }
 
 impl ServiceHealth {
-    /// Starts in the `Startup` unhealthy state, matching the previous behaviour where
-    /// the service is only marked healthy once the startup snapshot is processed.
+    /// Starts `Rebuilding`: every start loads the database from scratch.
     pub fn new(db: DatabaseConnection) -> Self {
+        metrics::set_health_state(HealthState::Rebuilding);
         Self {
-            reasons: Arc::new(Mutex::new(HashSet::from([HealthReason::Startup]))),
+            flags: Arc::new(Mutex::new(HealthFlags {
+                rebuilt: false,
+                behind: false,
+            })),
             db,
         }
     }
 
-    /// Returns `true` when there are no active unhealthy reasons, mirroring the
-    /// value written to `service_health.healthy` / `slots.health`.
+    pub fn state(&self) -> HealthState {
+        self.flags.lock().expect("Failed to lock health").state()
+    }
+
+    /// Mirrors the value written to `service_health.healthy` and `slots.health`.
     pub fn is_healthy(&self) -> bool {
-        self.reasons
-            .lock()
-            .expect("Failed to lock health reasons")
-            .is_empty()
+        self.state() == HealthState::Serving
     }
 
-    /// Adds an unhealthy reason. If it was not already present, marks the service unhealthy.
-    pub async fn add_reason(&self, reason: HealthReason) {
-        let newly_added = self
-            .reasons
-            .lock()
-            .expect("Failed to lock health reasons")
-            .insert(reason);
-
-        if newly_added {
-            tracing::warn!(target: "service_health", "Service marked UNHEALTHY (reason added: {:?})", reason);
-            db_queries::update_service_health(&self.db, false).await;
-        }
+    /// Leaves `Rebuilding` once the startup snapshot is loaded and cleaned up.
+    pub async fn set_rebuilt(&self) {
+        self.update(|flags| flags.rebuilt = true).await;
     }
 
-    /// Removes an unhealthy reason. If it was present and no reasons remain, marks the service
-    /// healthy. Calling this for an absent reason is a cheap no-op (no DB write).
-    pub async fn remove_reason(&self, reason: HealthReason) {
-        let (was_present, now_empty) = {
-            let mut reasons = self.reasons.lock().expect("Failed to lock health reasons");
-            let was_present = reasons.remove(&reason);
-            (was_present, reasons.is_empty())
+    pub async fn set_behind(&self, behind: bool) {
+        self.update(|flags| flags.behind = behind).await;
+    }
+
+    async fn update(&self, change: impl FnOnce(&mut HealthFlags)) {
+        let (before, after) = {
+            let mut flags = self.flags.lock().expect("Failed to lock health");
+            let before = flags.state();
+            change(&mut flags);
+            (before, flags.state())
         };
-
-        if was_present && now_empty {
-            tracing::info!(target: "service_health", "Service marked HEALTHY (reason cleared: {:?})", reason);
-            db_queries::update_service_health(&self.db, true).await;
+        if before == after {
+            return;
+        }
+        tracing::warn!(target: "service_health", "Service health {:?} -> {:?}", before, after);
+        metrics::set_health_state(after);
+        if (before == HealthState::Serving) != (after == HealthState::Serving) {
+            db_queries::update_service_health(&self.db, after == HealthState::Serving).await;
         }
     }
 }

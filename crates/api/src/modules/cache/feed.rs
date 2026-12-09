@@ -158,8 +158,6 @@ struct FeedState {
     ring: VecDeque<(u64, Arc<BlockDelta>)>,
     ring_base: u64,
     ring_bytes: usize,
-    /// A confirmed row reported the indexer unhealthy since the last healthy one.
-    unhealthy: bool,
 }
 
 impl FeedState {
@@ -297,20 +295,12 @@ impl GpaFeed {
     /// Slot syncronizer, before it publishes a confirmed slot: applies the chain of buffered
     /// blocks up to it and brings the fed queries to it. When a block is still missing, the slot
     /// waits in `pending` and the queries keep serving their slot until `on_pending_block`.
-    pub fn on_confirmed(&self, slot: u64, blockhash: Option<&str>, healthy: bool) {
+    pub fn on_confirmed(&self, slot: u64, blockhash: Option<&str>) {
         let Some(inner) = &self.0 else {
             return;
         };
         let started = Instant::now();
         let mut state = inner.state();
-        if !healthy {
-            state.unhealthy = true;
-        } else if std::mem::take(&mut state.unhealthy) {
-            // The indexer repaired a gap: Postgres changed below the slots the queries came from.
-            tracing::info!(target: "gpa_cache", slot, "indexer healthy again; dropping the fed queries");
-            count_reset("health_restored");
-            inner.remove_fed_queries();
-        }
 
         let confirmed = Cursor {
             slot,
@@ -605,20 +595,6 @@ impl Inner {
         lap = Instant::now();
         drop(freed);
         phases.free = lap.elapsed();
-    }
-
-    /// Removes every fed query, so the next request rebuilds it from Postgres.
-    fn remove_fed_queries(&self) {
-        let mut cache = self.cache_write();
-        let fed: Vec<NormalizedQuery> = cache
-            .queries
-            .keys()
-            .filter(|q| self.is_fed(q))
-            .cloned()
-            .collect();
-        let freed: Vec<CachedQuery> = fed.iter().filter_map(|q| cache.take_query(q)).collect();
-        drop(cache);
-        drop(freed);
     }
 
     /// Stops serving the fed queries from memory until they catch up from the new ring.
@@ -963,7 +939,7 @@ mod tests {
     }
 
     fn confirm(feed: &GpaFeed, slot: u64) {
-        feed.on_confirmed(slot, Some(&format!("h{slot}")), true);
+        feed.on_confirmed(slot, Some(&format!("h{slot}")));
     }
 
     #[test]
@@ -1308,21 +1284,6 @@ mod tests {
         feed.on_pending_block();
         let entry = cached(&feed, &q).unwrap();
         assert_eq!((entry.slot, sorted_keys(&entry)), (101, vec![account]));
-    }
-
-    #[test]
-    fn health_restored_drops_the_fed_queries() {
-        let feed = feed();
-        let q = query(CommitmentLevel::Confirmed, vec![]);
-        install(&feed, &q, 100, &[]);
-        confirm(&feed, 100);
-        feed.on_block(&block(101, 100, vec![]));
-        feed.on_confirmed(101, Some("h101"), false);
-        assert!(cached(&feed, &q).is_some());
-        feed.on_block(&block(102, 101, vec![]));
-        confirm(&feed, 102);
-        assert!(cached(&feed, &q).is_none());
-        assert_eq!(inner(&feed).cache_read().size, 0);
     }
 
     #[test]

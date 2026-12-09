@@ -19,7 +19,7 @@
 //! # Layout
 //!
 //! - [`tracker`]: the running total, the status machine, the bootstrap window,
-//!   the gap-close set, and the cache. The block entry points
+//!   and the cache. The block entry points
 //!   `build_block_pending`, `apply_block` and `finish_block`.
 //! - [`cache`]: `HotAccounts`, the map, the entry rule, the sweep. No async.
 //! - [`prev`]: the batched miss read and the by-pubkey bootstrap resolve read.
@@ -50,18 +50,17 @@
 //! # Lock protocol
 //!
 //! `apply_block` holds the block-writes lock from its first probe to its last
-//! miss write-back, so a live block, a repaired block, and the bootstrap
-//! resolve's second pass never interleave on the cache. A live block's miss read
-//! excludes the block's own slot, so it can never see the block's own row and
-//! runs alongside the block's row writes. A repaired block's read is unbounded,
-//! because a gap write already absorbed by a later live block must come back
-//! and count zero, so its row writes wait for the read.
+//! miss write-back, so a block and the bootstrap resolve's second pass never
+//! interleave on the cache. The indexer applies blocks in confirmed-chain order,
+//! a hole repaired from a snapshot included. A block's miss read stops below the
+//! block's own slot, so it never sees the block's own row or the rows written
+//! above the confirmed watermark, and it runs alongside the block's row writes.
 //!
 //! # Newest slot wins
 //!
 //! Every cache entry carries the slot of its last write. A write-back keeps the
 //! newer slot, and a block at or below the tracker's applied slot contributes
-//! nothing, so a replayed or out-of-order block never counts a delta twice.
+//! nothing, so a replayed block never counts a delta twice.
 //!
 //! The feed carries one version per pubkey per block, the newest one. The
 //! yellowstone plugin enforces it: `ProcessingSlot::seal` drops every account
@@ -92,7 +91,7 @@
 //!
 //! - Filtered geyser feed: `compr6` credits never arrive, ~2,000 lamports per
 //!   slot of drift. Infrastructure, fixed by an unfiltered feed.
-//! - A close inside a gap the incremental snapshot does not carry, for an account
+//! - A close inside a hole the incremental snapshot does not carry, for an account
 //!   never written again, is over-counted until touched. A DB audit bounds it.
 //! - One indexer per database: an out-of-band write to `accounts` breaks the
 //!   eviction-consistency invariant silently.

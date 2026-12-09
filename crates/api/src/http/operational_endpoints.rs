@@ -95,7 +95,6 @@ pub fn log_filter_handler(req: &Request<Incoming>) -> Result<HttpHandlerResponse
 ///   "enabled": true,
 ///   "status": "live",
 ///   "applied_through": { "slot": 454306183, "blockhash": "…" },
-///   "unhealthy_since": null,
 ///   "pending_reload": null,
 ///   "immutable": 88213004,
 ///   "mutable": 1398112,
@@ -108,7 +107,7 @@ pub fn log_filter_handler(req: &Request<Incoming>) -> Result<HttpHandlerResponse
 /// ```
 ///
 /// `pending_reload` is `{ "after", "target", "reason" }` while a reload waits for `last_db_slot`
-/// to reach `target`; `reason` is `block_missing` or `health_restored`.
+/// to reach `target`; `reason` is `block_missing`.
 /// `entry` is present only with `pubkey`. `map` is `immutable`, `mutable`, `tombstone` or
 /// `missing`; `slot` is `null` for an immutable entry, which stores none.
 ///

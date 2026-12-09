@@ -19,7 +19,7 @@ use std::{
 use futures::StreamExt;
 use sea_orm::DatabaseConnection;
 use tokio::{
-    sync::mpsc::Sender,
+    sync::{mpsc::Sender, watch},
     task::JoinHandle,
     time::{Instant, timeout},
 };
@@ -72,12 +72,15 @@ async fn store_grpc_version(version_json: &str, db: &DatabaseConnection) {
 /// once the failing window exceeds `grpc.reconnect_give_up`. Keeping the window open on an error
 /// before the first block stops a subscribe-then-immediately-error stream from hot-looping. Any
 /// other run (blocks then an error, an inactivity timeout, or stream `None`) reconnects at once.
+///
+/// A new value on `replay` ends the current run and resubscribes with that value as `from_slot`.
 pub fn subscribe_grpc_with_reconnection(
     grpc: GrpcConfig,
     commitment: CommitmentLevel,
     buffer_channel_tx: Sender<SubscribeUpdate>,
     cancel: Arc<AtomicBool>,
     db: Option<DatabaseConnection>,
+    replay: Option<watch::Receiver<u64>>,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
         let _guard = metrics::TokioTaskCounterGuard::new("grpc");
@@ -89,6 +92,7 @@ pub fn subscribe_grpc_with_reconnection(
         let give_up = grpc.reconnect_give_up;
         let backoff = grpc.reconnect_backoff;
         let from_slot_retain = grpc.reconnect_from_slot_retain;
+        let mut replay = replay.unwrap_or_else(|| watch::channel(0).1);
 
         loop {
             if cancel.load(Ordering::SeqCst) {
@@ -151,7 +155,13 @@ pub fn subscribe_grpc_with_reconnection(
             // again, and a parent that arrives after its child is not lost. Dropped after the retain.
             let keep_from_slot =
                 reconnect_failed_since.is_none_or(|started| started.elapsed() < from_slot_retain);
-            let from_slot = if keep_from_slot {
+            let replay_from = replay
+                .has_changed()
+                .unwrap_or(false)
+                .then(|| *replay.borrow_and_update());
+            let from_slot = if let Some(slot) = replay_from {
+                Some(slot)
+            } else if keep_from_slot {
                 let (slot, parent_slot) = *highest_pushed
                     .lock()
                     .expect("Failed to lock highest_pushed");
@@ -221,6 +231,7 @@ pub fn subscribe_grpc_with_reconnection(
             let highest_pushed = highest_pushed.clone();
             let cancel_clone = cancel.clone();
             let max_grpc_errors = grpc.max_grpc_errors;
+            let mut replay = replay.clone();
 
             let handle = tokio::spawn(async move {
                 let _guard = metrics::TokioTaskCounterGuard::new("grpc");
@@ -241,21 +252,28 @@ pub fn subscribe_grpc_with_reconnection(
 
                 // Add a timeout in case we stop receiving updates for 30 more seconds than the grpc timeout
                 // If we reach it, we break the loop and try to reconnect
-                while let Some(update) =
-                    timeout(grpc_timeout.add(Duration::from_secs(30)), stream.next())
-                        .await
-                        .unwrap_or_else(|elapsed| {
-                            tracing::error!(
-                                "GRPC timeout: {:?} - grpc_errors_count: {}",
-                                elapsed,
-                                grpc_current_errors,
-                            );
-                            metrics::increment_grpc_timeout_errors();
+                loop {
+                    let next = tokio::select! {
+                        // A closed sender never asks for a replay.
+                        Ok(()) = replay.changed() => {
+                            tracing::warn!("GRPC replay requested from slot {}", *replay.borrow());
+                            break;
+                        }
+                        next = timeout(grpc_timeout.add(Duration::from_secs(30)), stream.next()) => next,
+                    };
+                    let Some(update) = next.unwrap_or_else(|elapsed| {
+                        tracing::error!(
+                            "GRPC timeout: {:?} - grpc_errors_count: {}",
+                            elapsed,
+                            grpc_current_errors,
+                        );
+                        metrics::increment_grpc_timeout_errors();
 
-                            // If the timeout is reached, we return None to break the loop
-                            None
-                        })
-                {
+                        // If the timeout is reached, we return None to break the loop
+                        None
+                    }) else {
+                        break;
+                    };
                     if cancel_clone.load(Ordering::SeqCst) {
                         tracing::info!("GRPC subscription cancelled mid-stream");
                         // Shutting down, not a failed attempt.

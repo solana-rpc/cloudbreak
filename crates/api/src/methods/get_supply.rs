@@ -31,8 +31,8 @@ pub async fn get_supply(
         return Err(state.node_unhealthy());
     };
 
-    // Gate on node health. During a gap fill the finalized slot freezes, so the
-    // staleness bound below can never fire on its own.
+    // Gate on node health. While the indexer is Behind the finalized slot freezes, so
+    // the staleness bound below can never fire on its own.
     if let Some(data) = state.slot_syncronizer_data.as_ref()
         && !data.read().unwrap().is_healthy()
     {

@@ -10,26 +10,22 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::{Notify, watch};
 use tokio::time::Instant;
-use yellowstone_grpc_proto::geyser::CommitmentLevel;
 
 use crate::indexer::AccountsReceivedPerBlock;
+use crate::metrics;
+use crate::modules::advancer::Watermarks;
 use crate::modules::cleanup::{self, CleanupHandle};
-use crate::modules::health::{HealthReason, ServiceHealth};
+use crate::modules::health::ServiceHealth;
 use crate::modules::snapshot::SnapshotProcessingState;
-use crate::{db_queries, metrics};
 
 /// Emits a warning when the in-memory blocks map grows beyond this size, as an alert for
-/// further debugging (e.g. finalization stalled or a fork is leaving orphaned entries behind).
+/// further debugging (e.g. finalization stalled).
 const BLOCKS_MAP_WARN_THRESHOLD: usize = 500;
 
 const BLOCKS_MAP_WARN_INTERVAL: Duration = Duration::from_secs(60);
 
-/// A confirmed-but-not-yet-finalized block kept in memory until it is finalized.
-///
-/// For blocks received live from gRPC the chain fields (`blockhash`, `parent_slot`,
-/// `parent_blockhash`) are populated and used to walk ancestors when a finalized notification
-/// is missed. For slots repaired from a snapshot these are empty/zero, so the ancestor walk
-/// stops at them.
+/// A confirmed block on the watermark chain, kept in memory until it is finalized. A block a
+/// snapshot repair wrote has an empty `blockhash` and `parent_blockhash`.
 #[derive(Default)]
 pub struct BlockEntry {
     pub accounts: AccountsReceivedPerBlock,
@@ -40,61 +36,41 @@ pub struct BlockEntry {
 
 #[derive(Default)]
 pub struct FinalizerInner {
-    /// Confirmed-but-not-yet-finalized block data, keyed by slot.
+    /// Confirmed blocks at or below the confirmed watermark, not yet finalized, keyed by slot.
     pub blocks: HashMap<u64, BlockEntry>,
-    /// Slots awaiting finalization, processed in ascending (slot) order.
+    /// Finalized notifications not applied yet, drained in ascending order.
     pub pending: BTreeSet<u64>,
-    /// While non-empty the worker does not drain `pending` (finalization is paused).
-    pub pause_reasons: HashSet<PauseReason>,
     /// Last time the blocks map was warned about being large.
     pub last_blocks_map_warn: Option<Instant>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum PauseReason {
-    GapFill,
-}
-
-impl PauseReason {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            PauseReason::GapFill => "gap_fill",
-        }
-    }
-}
-
-/// Owns the confirmed-block map and the ordered finalization queue, and runs a single
-/// sequential worker that finalizes slots in order.
+/// Owns the map of confirmed blocks and the ordered queue of finalized notifications, and runs a
+/// single sequential worker that finalizes slots in order.
 ///
-/// Constraints honored:
-/// - A slot is only finalized once its confirmed block data is available (in `blocks`), or it is
-///   a snapshot-repaired slot explicitly enqueued.
-/// - Finalization is sequential (single worker) to avoid DB deadlocks.
-/// - During a gap fill, `pause()` stops the worker from draining. Live finalized notifications
-///   fill `pending` up to `finalize_slot_buffer_size` and then block the producer (back-pressure).
-///   Repaired slots are enqueued bypassing that bound and, being older, drain first on `resume()`.
-///
-/// The pair of `Notify`s allow to consume [`FinalizerInner::pending`] in an ascending order(compared to the
-/// traditional FIFO a channel would give). And also allows to apply [`Self::bound`] back-pressure only for live
-/// slots(not repaired gaps).
+/// The worker only drains notifications at or below the published confirmed watermark, so the
+/// finalized watermark never passes it. Every block in the map is on the confirmed chain, so a
+/// finalized slot also finalizes every older block in the map, whose notification may be lost.
+/// A notification at or below the confirmed watermark blocks its producer while `bound` such
+/// notifications wait (back-pressure). One above it never blocks: the stream must keep flowing
+/// for the watermark to move.
 #[derive(Clone)]
 pub struct SlotFinalizer {
     pub inner: Arc<Mutex<FinalizerInner>>,
-    /// Notifies the worker that there might be new drainable work (or that it was resumed).
+    /// Notifies the worker that there might be new drainable work.
     work_available: Arc<Notify>,
-    /// Notifies blocked live producers that a slot finalized and there is space in the queue.
-    /// Only used for live slots (not repaired gaps).
+    /// Notifies blocked producers that a slot finalized and there is space in the queue.
     space_available: Arc<Notify>,
+    /// The published confirmed watermark.
+    confirmed: watch::Receiver<u64>,
     pub db: DatabaseConnection,
     config: IndexConfig,
     updated_accounts_during_startup: UpdatedAccountsDuringStartup,
-    health: ServiceHealth,
+    watermarks: Watermarks,
     /// Latest finalized slot, watched by the largest-accounts pruner task.
     prune_slot_tx: watch::Sender<u64>,
     /// Queue the slot's cleanup keys go to. The worker never waits on its drainer.
     cleanup: CleanupHandle,
-    /// Max number of pending live slots before `note_finalized` blocks (back-pressure bound).
-    /// Bypassed by `enqueue_unbounded` and `enqueue_gap_boundary`(gap fill).
+    /// Max number of drainable pending slots before `note_finalized` blocks.
     pub bound: usize,
 }
 
@@ -104,7 +80,7 @@ impl SlotFinalizer {
         db: DatabaseConnection,
         config: IndexConfig,
         updated_accounts_during_startup: UpdatedAccountsDuringStartup,
-        health: ServiceHealth,
+        watermarks: Watermarks,
         prune_slot_tx: watch::Sender<u64>,
         cleanup: CleanupHandle,
     ) -> Self {
@@ -113,10 +89,11 @@ impl SlotFinalizer {
             inner: Arc::new(Mutex::new(FinalizerInner::default())),
             work_available: Arc::new(Notify::new()),
             space_available: Arc::new(Notify::new()),
+            confirmed: watermarks.subscribe_confirmed(),
             db,
             config,
             updated_accounts_during_startup,
-            health,
+            watermarks,
             prune_slot_tx,
             cleanup,
             bound,
@@ -131,10 +108,7 @@ impl SlotFinalizer {
         finalizer
     }
 
-    /// Records the confirmed block data for a slot. Called by `save_block` for every block,
-    /// whether received live or repaired from a snapshot. Non-blocking.
-    ///
-    /// For snapshot-repaired blocks `blockhash`/`parent_blockhash` are empty and `parent_slot` is 0.
+    /// Records a block the confirmed watermark passed. Non-blocking.
     pub fn record_block(
         &self,
         slot: u64,
@@ -178,13 +152,13 @@ impl SlotFinalizer {
         }
     }
 
-    /// Enqueues a live(gRPC) finalized slot. Blocks while the queue is full (back-pressure).
+    /// Enqueues a finalized notification. Blocks while `bound` drainable slots wait.
     pub async fn note_finalized(&self, slot: u64) {
         loop {
             {
                 let mut inner = self.inner.lock().expect("Failed to lock finalizer");
-                // If queue length < bound, insert and return immediately. Else wait for space to be available.
-                if inner.pending.len() < self.bound {
+                let confirmed = *self.confirmed.borrow();
+                if slot > confirmed || inner.pending.range(..=confirmed).count() < self.bound {
                     inner.pending.insert(slot);
                     let len = inner.pending.len();
                     drop(inner);
@@ -197,228 +171,102 @@ impl SlotFinalizer {
         }
     }
 
-    /// Inserts a slot directly into the pending queue without respecting the back-pressure bound.
-    /// (vs [`Self::note_finalized`] which respects the bound).
-    pub fn enqueue_unbounded(&self, slot: u64) {
-        let len = {
-            let mut inner = self.inner.lock().expect("Failed to lock finalizer");
-            inner.pending.insert(slot);
-            inner.pending.len()
-        };
-
-        self.set_pending_metric(len);
-        self.work_available.notify_one();
-    }
-
-    /// Pauses finalization (used while a gap fill is in progress) and marks the service unhealthy.
-    pub async fn pause(&self) {
-        let newly_paused = self
-            .inner
-            .lock()
-            .expect("Failed to lock finalizer")
-            .pause_reasons
-            .insert(PauseReason::GapFill);
-
-        if newly_paused {
-            tracing::warn!(target: "finalizer", "Finalization paused (gap fill in progress)");
-            self.health.add_reason(HealthReason::GapFill).await;
-        }
-    }
-
-    /// Resumes finalization after a gap fill and clears the gap unhealthy reason (marking the
-    /// service healthy if no other reasons remain). Always clears the health reason, even if the
-    /// worker was not paused (e.g. the gap was resolved before a fill started); `remove_reason`
-    /// is a no-op when the reason is absent.
-    pub async fn resume(&self) {
-        let was_paused = self
-            .inner
-            .lock()
-            .expect("Failed to lock finalizer")
-            .pause_reasons
-            .remove(&PauseReason::GapFill);
-
-        if was_paused {
-            tracing::info!(target: "finalizer", "Finalization resumed");
-            self.work_available.notify_one();
-        }
-
-        self.health.remove_reason(HealthReason::GapFill).await;
-    }
-
     fn set_pending_metric(&self, len: usize) {
         metrics::FINALIZE_SLOT_HANDLER_QUEUE_SIZE.set(len as i64);
     }
 
-    /// Main worker loop that finalizes slots in order.
-    ///
-    /// Each iteration it checks if should actually be processing something or if it should go to sleep,
-    /// if there is it will process all pending slots in order until empty the pending queue.
-    async fn run_worker(self) {
+    /// Finalizes pending slots in ascending order, up to the published confirmed watermark.
+    async fn run_worker(mut self) {
         loop {
-            // Check if we actually should process something or either go to sleep.
-            let should_wait = {
-                let inner = self.inner.lock().expect("Failed to lock finalizer");
-                !inner.pause_reasons.is_empty() || inner.pending.is_empty()
+            let next = {
+                let mut inner = self.inner.lock().expect("Failed to lock finalizer");
+                let confirmed = *self.confirmed.borrow_and_update();
+                let next = inner.pending.range(..=confirmed).next().copied();
+                if let Some(slot) = next {
+                    inner.pending.remove(&slot);
+                }
+                next
             };
-            if should_wait {
-                self.work_available.notified().await;
-            }
+            let Some(slot) = next else {
+                tokio::select! {
+                    _ = self.work_available.notified() => {}
+                    _ = self.confirmed.changed() => {}
+                }
+                continue;
+            };
 
-            // Loop to consume all pending slots in order.
-            loop {
-                let slot = {
-                    let mut inner = self.inner.lock().expect("Failed to lock finalizer");
-                    if !inner.pause_reasons.is_empty() {
-                        break;
-                    }
-                    match inner.pending.iter().next().copied() {
-                        Some(slot) => {
-                            inner.pending.remove(&slot);
-                            slot
-                        }
-                        None => break,
-                    }
-                };
+            self.finalize_through(slot).await;
 
-                self.finalize_slot_with_ancestors(slot).await;
-
-                let len = self
-                    .inner
-                    .lock()
-                    .expect("Failed to lock finalizer")
-                    .pending
-                    .len();
-
-                self.set_pending_metric(len);
-                // Notify (for `Self::note_finalized`) that a slot was finalized and there is space in the queue.
-                self.space_available.notify_one();
-            }
+            let len = self
+                .inner
+                .lock()
+                .expect("Failed to lock finalizer")
+                .pending
+                .len();
+            self.set_pending_metric(len);
+            self.space_available.notify_one();
         }
     }
 
-    /// Finalizes `slot` and, walking the parent chain, any not-yet-finalized ancestors we have
-    /// confirmed data for but whose finalized notification was missed (e.g. during a gap). The
-    /// walk hash-checks each hop and stops when the parent is no longer in the map (so repaired
-    /// slots, which carry no chain data, are not walked).
-    async fn finalize_slot_with_ancestors(&self, slot: u64) {
-        let ancestors = self.get_slot_ancestors(slot);
-
-        for (slot, entry) in ancestors {
+    /// Finalizes `slot` and every older block still in the map, oldest first.
+    async fn finalize_through(&self, slot: u64) {
+        for (slot, entry) in self.take_blocks_through(slot) {
             finalize_slot(
                 &self.config,
                 slot,
                 self.db.clone(),
                 entry.accounts,
                 self.updated_accounts_during_startup.clone(),
+                &self.watermarks,
                 &self.prune_slot_tx,
                 &self.cleanup,
             )
             .await;
         }
-
-        // After finalizing the slot and its ancestors, any older slot still in the map is unexpected
-        let lingering = {
-            let inner = self.inner.lock().expect("Failed to lock finalizer");
-            inner.blocks.keys().copied().filter(|s| *s < slot).min()
-        };
-        if let Some(min_slot) = lingering {
-            tracing::warn!(
-                target: "finalize_anomaly",
-                "Slot {} older than just-finalized slot {} still present in the map after the ancestor walk (possible fork)",
-                min_slot,
-                slot
-            );
-        }
     }
 
-    /// Returns the chain of ancestors (slot, entry) pairs for a given slot, oldest first.
-    /// The list will include the slot itself as the last element. It will also remove any found
-    /// ancestor from the pending queue.
-    fn get_slot_ancestors(&self, slot: u64) -> Vec<(u64, BlockEntry)> {
+    /// Removes the blocks at or below `slot` from the map, oldest first, ending with `slot`
+    /// (empty when the map does not hold it). Their slots leave the pending queue too.
+    fn take_blocks_through(&self, slot: u64) -> Vec<(u64, BlockEntry)> {
         let mut inner = self.inner.lock().expect("Failed to lock finalizer");
-        let mut chain: Vec<(u64, BlockEntry)> = Vec::new();
-
-        let entry = inner.blocks.remove(&slot).unwrap_or_default();
-        let mut parent_slot = entry.parent_slot;
-        let mut parent_hash = entry.parent_blockhash.clone();
-        chain.push((slot, entry));
-
-        loop {
-            let parent_matches = match inner.blocks.get(&parent_slot) {
-                Some(parent) => {
-                    let parent_matches = !parent_hash.is_empty() && parent.blockhash == parent_hash;
-                    if !parent_matches {
-                        tracing::warn!(
-                            target: "finalize_anomaly",
-                            "Slot {} points at parent_blockhash: {}, but parent slot {} has: {} (possible fork)",
-                            slot, parent_hash, parent_slot, parent.blockhash
-                        );
-                    }
-                    parent_matches
-                }
-                None => false,
-            };
-            if !parent_matches {
-                break;
-            }
-
-            let parent_entry = inner
-                .blocks
-                .remove(&parent_slot)
-                .expect("parent must exist (checked above)");
-
-            // Remove the parent slot from the pending queue to avoid finalizing it twice.
-            inner.pending.remove(&parent_slot);
-
-            let next_parent_slot = parent_entry.parent_slot;
-            let next_parent_hash = parent_entry.parent_blockhash.clone();
-            chain.push((parent_slot, parent_entry));
-            parent_slot = next_parent_slot;
-            parent_hash = next_parent_hash;
-        }
-
-        if chain.len() > 1 {
-            let ancestors = chain
-                .iter()
-                .skip(1)
-                .map(|(s, _)| s.to_string())
-                .collect::<Vec<_>>()
-                .join(" -> ");
+        let mut older: Vec<u64> = inner.blocks.keys().copied().filter(|s| *s < slot).collect();
+        older.sort_unstable();
+        if !older.is_empty() {
             tracing::info!(
                 target: "finalize_ancestors",
-                "Finalizing slot {} together with missed-notification ancestors(count: {}): {:?}",
+                "Finalizing slot {} together with {} older blocks without a notification: {:?}",
                 slot,
-                ancestors.len(),
-                ancestors
+                older.len(),
+                older
             );
         }
-
-        chain.reverse();
-
+        let mut chain = Vec::with_capacity(older.len() + 1);
+        for older_slot in older {
+            inner.pending.remove(&older_slot);
+            let entry = inner.blocks.remove(&older_slot).unwrap_or_default();
+            chain.push((older_slot, entry));
+        }
+        let entry = inner.blocks.remove(&slot).unwrap_or_default();
+        chain.push((slot, entry));
         chain
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn finalize_slot(
     config: &IndexConfig,
     slot: u64,
     db: DatabaseConnection,
     updated_accounts: AccountsReceivedPerBlock,
     updated_accounts_during_startup: UpdatedAccountsDuringStartup,
+    watermarks: &Watermarks,
     prune_slot_tx: &watch::Sender<u64>,
     cleanup: &CleanupHandle,
 ) {
     // Mark the slot finalized before the cleanup keys are queued, for API query consistency.
-    db_queries::insert_slot(
-        slot,
-        updated_accounts.block_time,
-        None,
-        CommitmentLevel::Finalized,
-        updated_accounts_during_startup.health.is_healthy(),
-        &db,
-        config,
-    )
-    .await;
+    watermarks
+        .publish_finalized(slot, updated_accounts.block_time)
+        .await;
 
     updated_accounts_during_startup.cleanup_stored_accounts_once(&db, slot, config);
 
@@ -473,9 +321,8 @@ impl UpdatedAccountsDuringStartup {
 
     /// No-snapshot mode has no startup snapshot to load, so startup is "finished"
     /// as soon as we begin processing blocks: advance the state machine straight to
-    /// `FinishedAndCleanedUp` and clear the `Startup` unhealthy reason so the node
-    /// reports healthy and slot-dependent reads are not gated. Idempotent — after
-    /// the first call the state guard makes it a cheap no-op.
+    /// `FinishedAndCleanedUp` and leave `Rebuilding` so slot-dependent reads are not
+    /// gated. Idempotent: after the first call the state guard makes it a cheap no-op.
     pub async fn finish_startup_without_snapshot(&self) {
         {
             let mut snapshot_processing_state = self
@@ -488,7 +335,7 @@ impl UpdatedAccountsDuringStartup {
             *snapshot_processing_state = SnapshotProcessingState::FinishedAndCleanedUp;
         }
 
-        self.health.remove_reason(HealthReason::Startup).await;
+        self.health.set_rebuilt().await;
     }
 
     pub fn add_batch_to_cache_during_startup<I>(&self, batch: I)
@@ -552,7 +399,7 @@ impl UpdatedAccountsDuringStartup {
                         .lock()
                         .expect("Failed to lock snapshot_processing_state") =
                         SnapshotProcessingState::FinishedAndCleanedUp;
-                    health.remove_reason(HealthReason::Startup).await;
+                    health.set_rebuilt().await;
                 }
                 Err(error) => {
                     tracing::error!(
