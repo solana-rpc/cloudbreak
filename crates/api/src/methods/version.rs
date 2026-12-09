@@ -15,6 +15,8 @@ use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 use std::time::Duration;
 
 const CLOUDBREAK_VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Short commit, set by `build.rs` for pre-release builds only.
+const GIT_COMMIT: Option<&str> = option_env!("CLOUDBREAK_GIT_COMMIT");
 const VERSION_REFRESH_INTERVAL: Duration = Duration::from_secs(600);
 
 static REPORTED_VERSION: LazyLock<RwLock<Arc<ReportedVersion>>> =
@@ -87,8 +89,12 @@ pub fn response_context(slot: u64) -> RpcResponseContext {
     }
 }
 
-/// `<agave>+cloudbreak<crate>.grpc<plugin>`, from a plugin version like `17.0.0-rc9+solana.4.4.0`.
+/// `<agave>+cloudbreak<crate>[.git<commit>].grpc<plugin>`, from a plugin version like `17.0.0-rc9+solana.4.4.0`.
 fn compose_version(grpc_version: Option<&str>) -> ReportedVersion {
+    compose_version_with(grpc_version, GIT_COMMIT)
+}
+
+fn compose_version_with(grpc_version: Option<&str>, commit: Option<&str>) -> ReportedVersion {
     let (plugin, agave) = match grpc_version {
         Some(version) => match version.split_once('+') {
             Some((plugin, metadata)) => (plugin, metadata.strip_prefix("solana.")),
@@ -99,7 +105,8 @@ fn compose_version(grpc_version: Option<&str>) -> ReportedVersion {
     let agave = agave
         .and_then(agave_semver)
         .unwrap_or_else(|| RpcApiVersion::default().to_string());
-    let solana_core = format!("{agave}+cloudbreak{CLOUDBREAK_VERSION}.grpc{plugin}");
+    let commit = commit.map(|c| format!(".git{c}")).unwrap_or_default();
+    let solana_core = format!("{agave}+cloudbreak{CLOUDBREAK_VERSION}{commit}.grpc{plugin}");
     let api_version = serde_json::from_value(serde_json::Value::String(solana_core.clone()))
         .unwrap_or_else(|e| {
             tracing::warn!("{solana_core} is not semver ({e}); apiVersion uses the crate version");
@@ -124,4 +131,35 @@ fn agave_semver(version: &str) -> Option<String> {
     } else {
         format!("{}-{}", core.join("."), pre.join("."))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adds_the_commit_only_when_given() {
+        let grpc = Some("18.0.0+solana.4.5.0");
+        assert_eq!(
+            compose_version_with(grpc, None).solana_core,
+            format!("4.5.0+cloudbreak{CLOUDBREAK_VERSION}.grpc18.0.0")
+        );
+        let dev = compose_version_with(grpc, Some("1a2b3c4"));
+        assert_eq!(
+            dev.solana_core,
+            format!("4.5.0+cloudbreak{CLOUDBREAK_VERSION}.git1a2b3c4.grpc18.0.0")
+        );
+        assert_ne!(
+            dev.api_version,
+            RpcApiVersion::default(),
+            "the string with the commit is still valid semver"
+        );
+    }
+
+    #[test]
+    fn release_builds_have_no_commit() {
+        if !CLOUDBREAK_VERSION.contains('-') {
+            assert_eq!(GIT_COMMIT, None);
+        }
+    }
 }

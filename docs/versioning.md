@@ -68,7 +68,7 @@ Anything other than `operator:none` that needs more than a restart has upgrade n
 
 ## getVersion
 
-`getVersion` returns the Agave version first, so clients can compare it like an Agave version. The Cloudbreak version and the Yellowstone gRPC plugin version follow as build metadata, for example `4.4.2+cloudbreak0.2.0.grpc17.0.3`.
+`getVersion` returns the Agave version first, so clients can compare it like an Agave version. The Cloudbreak version and the Yellowstone gRPC plugin version follow as build metadata, for example `4.4.2+cloudbreak0.2.0.grpc17.0.3`. A pre-release build such as `0.3.0-dev` also carries its short git commit: `4.5.0+cloudbreak0.3.0-dev.git1a2b3c4.grpc18.0.0`. Release builds carry no commit.
 
 ## Agave versions
 
