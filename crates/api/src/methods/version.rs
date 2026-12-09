@@ -8,15 +8,24 @@ use crate::{
     http::{CloudbreakApiResponse, CloudbreakRpcState},
 };
 use cloudbreak_core::EnvironmentInfo;
+use sea_orm::DatabaseConnection;
 use serde::{Deserialize, Serialize};
-use std::sync::{LazyLock, RwLock};
-use std::time::{Duration, Instant};
+use solana_rpc_client_api::response::{RpcApiVersion, RpcResponseContext};
+use std::sync::{Arc, LazyLock, PoisonError, RwLock};
+use std::time::Duration;
 
 const CLOUDBREAK_VERSION: &str = env!("CARGO_PKG_VERSION");
-const VERSION_CACHE_TTL: Duration = Duration::from_secs(600);
+const VERSION_REFRESH_INTERVAL: Duration = Duration::from_secs(600);
 
-static VERSION_CACHE: LazyLock<RwLock<Option<(Instant, String)>>> =
-    LazyLock::new(|| RwLock::new(None));
+static REPORTED_VERSION: LazyLock<RwLock<Arc<ReportedVersion>>> =
+    LazyLock::new(|| RwLock::new(Arc::new(compose_version(None))));
+
+/// One version string for `getVersion` and every response's `context.apiVersion`.
+#[derive(Debug, Clone)]
+struct ReportedVersion {
+    solana_core: String,
+    api_version: RpcApiVersion,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RpcVersionInfo {
@@ -24,31 +33,95 @@ pub struct RpcVersionInfo {
     pub solana_core: String,
 }
 
+/// Reads the indexer's gRPC version now and every 10 minutes, so a late indexer or a new Agave version shows up.
+pub async fn load(database: &DatabaseConnection) {
+    refresh(database).await;
+    let database = database.clone();
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(VERSION_REFRESH_INTERVAL);
+        interval.tick().await;
+        loop {
+            interval.tick().await;
+            refresh(&database).await;
+        }
+    });
+}
+
+async fn refresh(database: &DatabaseConnection) {
+    let grpc_version = match EnvironmentInfo::load_grpc_version(database).await {
+        Ok(grpc_version) => grpc_version,
+        Err(e) => {
+            tracing::error!("failed to load the gRPC version, keeping the current one: {e}");
+            return;
+        }
+    };
+    let version = compose_version(grpc_version.as_deref());
+    if version.solana_core != reported_version().solana_core {
+        tracing::info!("reporting version {}", version.solana_core);
+        *REPORTED_VERSION
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = Arc::new(version);
+    }
+}
+
+fn reported_version() -> Arc<ReportedVersion> {
+    REPORTED_VERSION
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+}
+
 #[tracing::instrument(name = "getVersion", skip_all)]
 pub async fn get_version(
-    state: &CloudbreakRpcState,
+    _state: &CloudbreakRpcState,
 ) -> Result<CloudbreakApiResponse<RpcVersionInfo>, RpcError> {
-    if let Ok(cache) = VERSION_CACHE.read()
-        && let Some((cached_at, version)) = cache.as_ref()
-        && cached_at.elapsed() < VERSION_CACHE_TTL
-    {
-        return Ok(CloudbreakApiResponse::Response(RpcVersionInfo {
-            solana_core: version.clone(),
-        }));
-    }
-
-    let grpc_version = EnvironmentInfo::load_grpc_version(&state.database)
-        .await
-        .map_err(|_| RpcError::InternalError)?
-        .unwrap_or_else(|| "unknown".to_string());
-
-    let version = format!("{}-cloudbreak{}", grpc_version, CLOUDBREAK_VERSION);
-
-    if let Ok(mut cache) = VERSION_CACHE.write() {
-        *cache = Some((Instant::now(), version.clone()));
-    }
-
     Ok(CloudbreakApiResponse::Response(RpcVersionInfo {
-        solana_core: version,
+        solana_core: reported_version().solana_core.clone(),
     }))
+}
+
+pub fn response_context(slot: u64) -> RpcResponseContext {
+    RpcResponseContext {
+        slot,
+        api_version: Some(reported_version().api_version.clone()),
+    }
+}
+
+/// `<agave>+cloudbreak<crate>.grpc<plugin>`, from a plugin version like `17.0.0-rc9+solana.4.4.0`.
+fn compose_version(grpc_version: Option<&str>) -> ReportedVersion {
+    let (plugin, agave) = match grpc_version {
+        Some(version) => match version.split_once('+') {
+            Some((plugin, metadata)) => (plugin, metadata.strip_prefix("solana.")),
+            None => (version, None),
+        },
+        None => ("unknown", None),
+    };
+    let agave = agave
+        .and_then(agave_semver)
+        .unwrap_or_else(|| RpcApiVersion::default().to_string());
+    let solana_core = format!("{agave}+cloudbreak{CLOUDBREAK_VERSION}.grpc{plugin}");
+    let api_version = serde_json::from_value(serde_json::Value::String(solana_core.clone()))
+        .unwrap_or_else(|e| {
+            tracing::warn!("{solana_core} is not semver ({e}); apiVersion uses the crate version");
+            RpcApiVersion::default()
+        });
+    ReportedVersion {
+        solana_core,
+        api_version,
+    }
+}
+
+/// `4.4.0` stays as is; `4.5.0.beta.0` becomes `4.5.0-beta.0`.
+fn agave_semver(version: &str) -> Option<String> {
+    let mut parts = version.split('.');
+    let core: Vec<&str> = parts.by_ref().take(3).collect();
+    if core.len() != 3 || core.iter().any(|p| p.parse::<u64>().is_err()) {
+        return None;
+    }
+    let pre: Vec<&str> = parts.collect();
+    Some(if pre.is_empty() {
+        core.join(".")
+    } else {
+        format!("{}-{}", core.join("."), pre.join("."))
+    })
 }

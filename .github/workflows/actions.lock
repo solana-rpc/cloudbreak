@@ -23,11 +23,17 @@ workflows:
         - 'actions/checkout@v7.0.1'
         - 'actions/dependency-review-action@v5.0.1'
         - 'step-security/harden-runner@v2.23.0'
+    '.github/workflows/pr-check.yml':
+        - 'actions/checkout@v7.0.1'
+        - 'step-security/harden-runner@v2.23.0'
     '.github/workflows/pr-reminders.yml':
         - 'actions/checkout@v7.0.1'
         - 'step-security/harden-runner@v2.23.0'
     '.github/workflows/pr-title.yml':
         - 'amannn/action-semantic-pull-request@v6.1.4'
+        - 'step-security/harden-runner@v2.23.0'
+    '.github/workflows/release.yml':
+        - 'actions/checkout@v7.0.1'
         - 'step-security/harden-runner@v2.23.0'
     '.github/workflows/scorecard.yml':
         - 'actions/checkout@v7.0.1'

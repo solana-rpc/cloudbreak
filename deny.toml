@@ -12,10 +12,6 @@ ignore = [
   { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek AVX-512 backend builds on nightly only; toolchain is stable" },
   { id = "RUSTSEC-2026-0387", reason = "crypto-bigint 0.5 via k256 in Agave; no constant-time secrets handled here" },
   { id = "RUSTSEC-2025-0141", reason = "bincode 1.x is unmaintained; Agave's wire format needs it" },
-  # zstd: we only stream-decode trusted snapshot files and test fixtures; no seekable API, no reused contexts.
-  { id = "RUSTSEC-2026-0391", reason = "zstd: no reused compression contexts" },
-  { id = "RUSTSEC-2026-0398", reason = "zstd-safe: Seekable API not used" },
-  { id = "RUSTSEC-2026-0403", reason = "zstd-safe: legacy frames only from trusted snapshot files" },
   # Unmaintained, no replacement chosen yet.
   { id = "RUSTSEC-2025-0052", reason = "async-std only runs the migration CLI main; move it to tokio" },
   { id = "RUSTSEC-2026-0542", reason = "humantime is unmaintained; used for config durations" },

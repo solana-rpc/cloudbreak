@@ -44,13 +44,22 @@ git config blame.ignoreRevsFile .git-blame-ignore-revs
 
 ## Pull requests
 
+Step by step: [docs/agents/open-a-pr.md](docs/agents/open-a-pr.md). Examples: [docs/contributing/pr-examples.md](docs/contributing/pr-examples.md). Changelog wording: [docs/agents/changelog-style.md](docs/agents/changelog-style.md).
+
 - **Title.** Use [Conventional Commits](https://www.conventionalcommits.org) with a scope, for example `fix(api): handle getSupply inside out-of-order blocks`. Scopes: `api`, `index`, `core`, `snapshot`, `migration`, `query-tracker`, `dbtools`, `entity`, `integration-tests`, `deps`, `ci`, `docs`, `release`, `workspace` (repo-wide). Add `!` before the colon for a breaking change. CI checks the title.
 - **Description.** Fill every section of the PR template.
 - **Operator label.** Add exactly one: `operator:none` (nothing to deploy, for example CI or docs), `operator:restart-api` (only the API changes) or `operator:reindex` (the indexer restarts, which means a new snapshot and a reindex). Anything other than `operator:none` needs upgrade notes.
 - **Config changes.** Show the TOML before and after in the upgrade notes, and update the `example.*.toml` files. A test parses every example config.
+- **Check.** The `PR check` job verifies the operator label and the template sections. Run it before you push with `just pr-check <PR number>`.
 - **Reminders.** A `reminders` check adds warnings when your PR touches config, migrations, RPC methods, the indexer or metrics. It never fails; read the warnings.
 - **Merge.** One approving review and all required checks. PRs are squash-merged, so the PR title becomes the commit on `main`.
 - **Forks.** CI on a PR from a fork starts after a maintainer approves the run.
+
+## Versions and releases
+
+[docs/versioning.md](docs/versioning.md) defines what each version number promises, what counts as breaking, the tags, and which build operators should run (a release, never `main`).
+
+Maintainers release through a release PR that writes the `CHANGELOG.md` section from the merged PR descriptions, then push a signed tag. Steps: [docs/agents/cut-a-release.md](docs/agents/cut-a-release.md).
 
 ## Branches
 
