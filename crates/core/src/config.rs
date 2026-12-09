@@ -3,8 +3,8 @@
  * Copyright 2025-2026 Triton One Limited. All rights reserved.
  */
 
-//! The config of every binary. Optional modules follow the "Optional modules" rules in the
-//! README: an `Option` section with `enabled` here, a null-object handle in the module.
+//! The config of every binary. Optional modules follow `docs/agents/add-an-optional-module.md`:
+//! an `Option` section with `enabled` here, a null-object handle in the module.
 
 // use crate::AccountSelect;
 use anyhow::Result;

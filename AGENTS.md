@@ -40,6 +40,7 @@ Run `just ci` before you push. Tools it needs: cargo-nextest, cargo-deny, cargo-
 | Open or update a PR | Follow [docs/agents/open-a-pr.md](docs/agents/open-a-pr.md): title with a scope, one `operator:*` label, every template section, and the integration-test report of the head commit when `crates/` code changes. Examples: [docs/contributing/pr-examples.md](docs/contributing/pr-examples.md). |
 | Write a changelog line or upgrade notes | Follow [docs/agents/changelog-style.md](docs/agents/changelog-style.md). |
 | Prepare a release | Follow [docs/agents/cut-a-release.md](docs/agents/cut-a-release.md). |
+| Add or change an optional module, or an RPC method that a config section turns on | Follow [docs/agents/add-an-optional-module.md](docs/agents/add-an-optional-module.md): an `Option` section with `enabled`, one requirements check per binary, a null-object handle. The mint cache is the reference. |
 | Decide if a change is breaking, needs a reindex, or which version bump it gets | [docs/versioning.md](docs/versioning.md). |
 | Change config structs or `example.*.toml` | Keep the examples valid (`crates/core/tests/example_configs.rs` parses them). Show the TOML before and after in the upgrade notes. |
 | Change a config key name | Stop: renaming a key breaks operator configs. Ask the maintainer first. |
