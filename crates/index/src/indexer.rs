@@ -40,8 +40,6 @@ use crate::{metrics, modules, operational_endpoints};
 
 #[derive(Clone)]
 pub struct IndexerState {
-    /// Used to track the size of the GRPCbuffer channel and record the metrics
-    pub buffer_channel_rx_len: Arc<Mutex<usize>>,
     /// Used to track the snapshot processing state and only process the snapshot once, and mark the service as healthy once finished
     pub snapshot_processing_state: Arc<Mutex<SnapshotProcessingState>>,
     /// Used to track the self healing state and check for slot gaps
@@ -139,7 +137,7 @@ pub async fn run(config: &str) -> CloudbreakResult<()> {
     largest_accounts::spawn_largest_accounts_pruner(db.clone(), config.clone(), prune_slot_rx);
 
     // The cache sweeper wakes on each finalize-slot change and evicts stale
-    // unpinned entries off the block path. No-op when supply is disabled.
+    // entries off the block path. No-op when supply is disabled.
     supply::maintain::spawn_supply_cache_sweeper(
         db.clone(),
         supply_tracker.clone(),
@@ -169,13 +167,8 @@ pub async fn run(config: &str) -> CloudbreakResult<()> {
     );
 
     let indexer_state = IndexerState {
-        buffer_channel_rx_len: Arc::new(Mutex::new(buffer_channel_rx.len())),
         snapshot_processing_state: snapshot_processing_state.clone(),
-        self_healing_state: SelfHealingState::new(
-            &config,
-            slot_finalizer.clone(),
-            supply_tracker.clone(),
-        ),
+        self_healing_state: SelfHealingState::new(slot_finalizer.clone(), supply_tracker.clone()),
         slot_finalizer,
         updated_accounts_during_startup,
         finalize_slot_buffer_size: finalize_slot_buffer_size.clone(),
@@ -209,7 +202,6 @@ pub async fn run(config: &str) -> CloudbreakResult<()> {
         config.grpc.clone(),
         CommitmentLevel::Confirmed,
         buffer_channel_tx,
-        indexer_state.buffer_channel_rx_len.clone(),
         indexer_state.self_healing_state.last_slot_received.clone(),
         grpc_cancel.clone(),
         Some(db.clone()),
@@ -293,15 +285,7 @@ async fn main_loop(
     hash_checker_state: Option<HashCheckerState>,
 ) {
     while let Some(update) = buffer_channel_rx.recv().await {
-        {
-            let current_buffer_channel_rx_len = buffer_channel_rx.len();
-            *indexer_state
-                .buffer_channel_rx_len
-                .lock()
-                .expect("Failed to lock buffer_channel_rx_len") = current_buffer_channel_rx_len;
-
-            metrics::record_grpc_buffer_channel_size(current_buffer_channel_rx_len);
-        }
+        metrics::record_grpc_buffer_channel_size(buffer_channel_rx.len());
 
         if let Some(hc) = &hash_checker_state {
             hash_checker::note_update(hc, &update);

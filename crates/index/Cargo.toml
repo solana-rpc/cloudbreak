@@ -45,3 +45,6 @@ solana-lattice-hash = { workspace = true }
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+toml = { workspace = true }

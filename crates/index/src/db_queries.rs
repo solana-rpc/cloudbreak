@@ -57,10 +57,10 @@ pub fn insert_closed_accounts(
     slot: u64,
     config: &IndexConfig,
     accounts_owner_map: AccountOwnerMap,
-) -> Option<JoinHandle<bool>> {
+) -> JoinHandle<bool> {
     let query_timeout = Duration::from_secs(config.database.save_block_queries_timeout);
 
-    let handle = tokio::spawn(async move {
+    tokio::spawn(async move {
         let _guard = metrics::TokioTaskCounterGuard::new("insert_closed_accounts");
 
         let start_time = Instant::now();
@@ -137,9 +137,7 @@ pub fn insert_closed_accounts(
             .observe(start_time.elapsed().as_micros() as f64 / 1000.0);
 
         inserted
-    });
-
-    Some(handle)
+    })
 }
 
 pub async fn insert_slot(

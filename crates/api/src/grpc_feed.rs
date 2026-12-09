@@ -36,14 +36,12 @@ pub fn spawn(
     let mint_cache = mint_cache.clone();
     let gpa_feed = gpa_feed.clone();
     let (tx, mut rx) = mpsc::channel(grpc.sources_channel_size);
-    let rx_len = Arc::new(Mutex::new(0));
     let last_slot_received = Arc::new(Mutex::new(0));
     // Detached: `lib.rs` panics when the consumer loop below ends.
     drop(subscribe_grpc_with_reconnection(
         grpc,
         CommitmentLevel::Processed,
         tx,
-        rx_len.clone(),
         last_slot_received.clone(),
         Arc::new(AtomicBool::new(false)),
         None,
@@ -56,7 +54,6 @@ pub fn spawn(
                 update = rx.recv() => {
                     // The sender drops only when the subscription task ends.
                     let Some(update) = update else { break };
-                    *rx_len.lock().expect("Failed to lock buffer_channel_rx_len") = rx.len();
                     let Some(UpdateOneof::Block(block)) = update.update_oneof else {
                         continue;
                     };

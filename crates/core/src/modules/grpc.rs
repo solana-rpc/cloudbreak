@@ -64,21 +64,18 @@ async fn store_grpc_version(version_json: &str, db: &DatabaseConnection) {
 ///  the `max_grpc_errors` count). With `db` set, it stores the server version on each connect.
 ///
 /// Reconnection is governed by a single give-up window: `reconnect_failed_since` records when we
-/// started failing and is only cleared once a reconnection is proven *healthy* — i.e. its stream
-/// actually delivers a block. Connect/subscribe failures, and streams that error before delivering
-/// any block (e.g. the server returns "failed to get replay response" for a `from_slot` it no
-/// longer has), all keep the window open: the loop backs off by `grpc.reconnect_backoff`
-/// between attempts, drops `from_slot` after `reconnect_from_slot_retain` (resubscribing from the
-/// live tip), and panics once the failing window exceeds `grpc.reconnect_give_up`. Clearing
-/// the window only on a delivered block (rather than on subscribe success) is what stops a
-/// subscribe-then-immediately-error stream from hot-looping with no delay. A stream that received
-/// blocks and then ended (error, inactivity timeout, or stream `None`) is treated as a healthy run
-/// and reconnects immediately.
+/// started failing and is cleared by any run that does not error before its first block.
+/// Connect/subscribe failures, and streams that error before delivering any block (e.g. the
+/// server returns "failed to get replay response" for a `from_slot` it no longer has), all keep
+/// the window open: the loop backs off by `grpc.reconnect_backoff` between attempts, drops
+/// `from_slot` after `reconnect_from_slot_retain` (resubscribing from the live tip), and panics
+/// once the failing window exceeds `grpc.reconnect_give_up`. Keeping the window open on an error
+/// before the first block stops a subscribe-then-immediately-error stream from hot-looping. Any
+/// other run (blocks then an error, an inactivity timeout, or stream `None`) reconnects at once.
 pub fn subscribe_grpc_with_reconnection(
     grpc: GrpcConfig,
     commitment: CommitmentLevel,
     buffer_channel_tx: Sender<SubscribeUpdate>,
-    buffer_channel_rx_len: Arc<Mutex<usize>>,
     last_slot_received: Arc<Mutex<u64>>,
     cancel: Arc<AtomicBool>,
     db: Option<DatabaseConnection>,
@@ -87,7 +84,6 @@ pub fn subscribe_grpc_with_reconnection(
         let _guard = metrics::TokioTaskCounterGuard::new("grpc");
         let mut log_first_message = true;
         let mut reconnect_failed_since: Option<Instant> = None;
-        let mut is_reconnect = false;
 
         let give_up = grpc.reconnect_give_up;
         let backoff = grpc.reconnect_backoff;
@@ -99,8 +95,8 @@ pub fn subscribe_grpc_with_reconnection(
                 return;
             }
 
-            // Centralized reconnection backoff / give-up: `reconnect_failed_since` is `Some` while
-            // we are failing to (re)connect or subscribe and only cleared once both succeed.
+            // `reconnect_failed_since` is `Some` from the first failed attempt until a run ends
+            // without a stream error before its first block.
             if let Some(started) = reconnect_failed_since {
                 if started.elapsed() >= give_up {
                     tracing::error!(
@@ -130,9 +126,6 @@ pub fn subscribe_grpc_with_reconnection(
                 .tcp_keepalive(Some(Duration::from_secs(10)))
                 .http2_keep_alive_interval(Duration::from_secs(10))
                 .keep_alive_timeout(Duration::from_secs(10))
-                // .http2_adaptive_window(true)
-                // .initial_stream_window_size(8 * 1024 * 1024) // 8MB
-                // .initial_connection_window_size(8 * 1024 * 1024) // 8MB
                 .connect()
                 .await
             {
@@ -158,7 +151,7 @@ pub fn subscribe_grpc_with_reconnection(
             // have that slot buffered.
             let keep_from_slot =
                 reconnect_failed_since.is_none_or(|started| started.elapsed() < from_slot_retain);
-            let from_slot = if is_reconnect && keep_from_slot {
+            let from_slot = if keep_from_slot {
                 let last = *last_slot_received
                     .lock()
                     .expect("Failed to lock last_slot_received");
@@ -222,7 +215,6 @@ pub fn subscribe_grpc_with_reconnection(
                 }
             };
 
-            let buffer_channel_rx_len_clone = buffer_channel_rx_len.clone();
             let mut grpc_current_errors = 0;
 
             let buffer_channel_tx_clone = buffer_channel_tx.clone();
@@ -313,11 +305,8 @@ pub fn subscribe_grpc_with_reconnection(
                         Err(e) => {
                             stream_errored = true;
                             tracing::error!(
-                                "GRPC error: {:?} buffer_channel_size: {} (sender: {}) - grpc_errors_count: {}",
+                                "GRPC error: {:?} buffer_channel_size: {} - grpc_errors_count: {}",
                                 e,
-                                *buffer_channel_rx_len_clone
-                                    .lock()
-                                    .expect("Failed to lock buffer_channel_rx_len"),
                                 buffer_channel_size,
                                 grpc_current_errors,
                             );
@@ -332,13 +321,10 @@ pub fn subscribe_grpc_with_reconnection(
                 }
 
                 tracing::error!(
-                    "Breaking out of grpc subscription loop at slot: {} - buffer_channel_size: {} (sender: {})",
+                    "Breaking out of grpc subscription loop at slot: {} - buffer_channel_size: {}",
                     *last_slot_received
                         .lock()
                         .expect("Failed to lock last_slot_received"),
-                    *buffer_channel_rx_len_clone
-                        .lock()
-                        .expect("Failed to lock buffer_channel_rx_len"),
                     buffer_channel_size,
                 );
 
@@ -365,8 +351,6 @@ pub fn subscribe_grpc_with_reconnection(
                     reconnect_failed_since.get_or_insert_with(Instant::now);
                 }
             }
-
-            is_reconnect = true;
         }
     })
 }

@@ -31,7 +31,6 @@ pub async fn save_block(
         self_healing_state,
         slot_finalizer,
         updated_accounts_during_startup,
-        buffer_channel_rx_len: _,
         finalize_slot_buffer_size,
         accounts_owner_map,
         largest_accounts,
@@ -242,7 +241,7 @@ pub async fn save_block(
     // Update the "accounts" table. The supply tracker starts these writes after
     // its cache probe, so its miss read overlaps them.
     let block_writes = async {
-        let closed_accounts_insert_handle = closed_accounts_to_insert.and_then(|closed| {
+        let closed_accounts_insert_handle = closed_accounts_to_insert.map(|closed| {
             db_queries::insert_closed_accounts(
                 db.clone(),
                 closed,
@@ -286,6 +285,8 @@ pub async fn save_block(
             block_writes,
         )
         .await;
+    // The indexer panic hook exits, so a slot with missing rows is never published.
+    assert!(block_writes_ok, "account writes failed for slot {slot}");
 
     largest_accounts
         .commit_block(slot, largest_pending, db, &config)
@@ -294,7 +295,7 @@ pub async fn save_block(
         .persist_block(&stake_block, db, &config)
         .await;
 
-    // Wait until the chunk processing is finished to insert the slot (this ensures that gPA calls can only read from completed slots)
+    // Published only after every row of the block is written.
     db_queries::insert_slot(
         slot,
         block.block_time,

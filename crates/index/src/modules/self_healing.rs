@@ -13,7 +13,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -35,6 +35,8 @@ use crate::{
 #[derive(Clone)]
 pub struct SelfHealingState {
     pub last_slot_received: Arc<Mutex<u64>>,
+    /// Lowest slot saved from the stream. A block below it was never saved, so it is not a replay.
+    lowest_slot_saved: Arc<AtomicU64>,
     /// Blockhash of `last_slot_received`, compared against the next block's `parent_blockhash`.
     last_blockhash_received: Arc<Mutex<String>>,
     /// Slots pending repair from a snapshot.
@@ -52,13 +54,10 @@ pub struct SelfHealingState {
 }
 
 impl SelfHealingState {
-    pub fn new(
-        _config: &IndexConfig,
-        finalizer: SlotFinalizer,
-        supply_tracker: SupplyTracker,
-    ) -> Self {
+    pub fn new(finalizer: SlotFinalizer, supply_tracker: SupplyTracker) -> Self {
         Self {
             last_slot_received: Arc::new(Mutex::new(0)),
+            lowest_slot_saved: Arc::new(AtomicU64::new(0)),
             last_blockhash_received: Arc::new(Mutex::new(String::new())),
             gaps_list: Arc::new(Mutex::new(Vec::new())),
             gap_boundaries: Arc::new(Mutex::new(BTreeSet::new())),
@@ -95,10 +94,12 @@ impl SelfHealingState {
     ///   service is marked unhealthy, and finalization is paused until the gap is filled.
     ///
     /// An out of order block (`slot <= last_slot_received`) does not move the last received slot
-    /// or blockhash, so the next block is still compared against the newest block we have.
+    /// or blockhash. It is saved only when it fills an open gap or lies below every slot saved so
+    /// far. Any other one is a replay (gRPC reconnect, or the live copy of a repaired slot) and is
+    /// skipped. This assumes confirmed blocks do not fork, so a second blockhash is skipped too.
     ///
-    /// Returns `None` when a repair owns the slot and the live copy must be skipped, and
-    /// `Some(true)` for a late gap slot this live write claimed (see [`Self::resume_after_late_block`]).
+    /// Returns `None` when the block must be skipped, and `Some(true)` for a late gap slot this
+    /// live write claimed (see [`Self::resume_after_late_block`]).
     pub async fn check_slot_gap(
         &self,
         slot: u64,
@@ -121,10 +122,19 @@ impl SelfHealingState {
             // Claim a gap slot unless a repair holds it; it leaves the gaps list after the write
             let gaps = self.gaps_list.lock().expect("Failed to lock gaps_list");
             let mut claimed = self.claimed.lock().expect("Failed to lock claimed");
-            if !gaps.contains(&slot) {
+            if gaps.contains(&slot) {
+                return claimed.insert(slot).then_some(true);
+            }
+            // A late parent of the first block at startup opens no gap but was never saved
+            if slot < self.lowest_slot_saved.load(Ordering::SeqCst) {
+                self.lowest_slot_saved.store(slot, Ordering::SeqCst);
                 return Some(false);
             }
-            return claimed.insert(slot).then_some(true);
+            return None;
+        }
+
+        if last_slot_received == 0 {
+            self.lowest_slot_saved.store(slot, Ordering::SeqCst);
         }
 
         if last_slot_received != 0 && slot > last_slot_received + 1 {
@@ -626,4 +636,107 @@ fn download_and_process_snapshot_for_gap_filling(
     });
 
     Ok((handle, rx))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::modules::cleanup::{CleanupHandle, persist::tests::allow_db_errors};
+    use crate::modules::finalize_slot::UpdatedAccountsDuringStartup;
+    use crate::modules::health::ServiceHealth;
+
+    fn state() -> SelfHealingState {
+        allow_db_errors();
+        let config: IndexConfig =
+            toml::from_str(include_str!("../../../../example.cloudbreak.index.toml")).unwrap();
+        let health = ServiceHealth::new(DatabaseConnection::Disconnected);
+        let startup = UpdatedAccountsDuringStartup::new(
+            Arc::new(Mutex::new(SnapshotProcessingState::FinishedAndCleanedUp)),
+            health.clone(),
+        );
+        let finalizer = SlotFinalizer::spawn(
+            DatabaseConnection::Disconnected,
+            config,
+            startup,
+            health,
+            tokio::sync::watch::channel(0).0,
+            CleanupHandle::new(1, 0),
+        );
+        SelfHealingState::new(finalizer, SupplyTracker::default())
+    }
+
+    /// Receives slot `slot` built on `slot - 1`, with blockhash `h<slot>`.
+    async fn receive(state: &SelfHealingState, slot: u64) -> Option<bool> {
+        receive_with_parent(state, slot, slot - 1).await
+    }
+
+    async fn receive_with_parent(state: &SelfHealingState, slot: u64, parent: u64) -> Option<bool> {
+        state
+            .check_slot_gap(slot, &format!("h{slot}"), parent, &format!("h{parent}"))
+            .await
+    }
+
+    #[tokio::test]
+    async fn a_replayed_slot_is_skipped() {
+        let state = state();
+        for slot in 100..=102 {
+            assert_eq!(receive(&state, slot).await, Some(false));
+        }
+        for slot in 100..=102 {
+            assert_eq!(receive(&state, slot).await, None);
+        }
+        assert_eq!(*state.last_slot_received.lock().unwrap(), 102);
+    }
+
+    #[tokio::test]
+    async fn a_late_parent_fills_its_gap_once() {
+        let state = state();
+        assert_eq!(receive(&state, 100).await, Some(false));
+        assert_eq!(receive_with_parent(&state, 102, 101).await, Some(false));
+        assert!(state.is_gap_slot(101));
+
+        assert_eq!(receive(&state, 101).await, Some(true));
+        state.resume_after_late_block(101).await;
+        assert!(!state.is_gap_slot(101));
+        assert_eq!(receive(&state, 101).await, None);
+    }
+
+    #[tokio::test]
+    async fn a_gap_slot_held_by_a_repair_is_skipped() {
+        let state = state();
+        assert_eq!(receive(&state, 100).await, Some(false));
+        assert_eq!(receive_with_parent(&state, 102, 101).await, Some(false));
+        state.claimed.lock().unwrap().insert(101);
+
+        assert_eq!(receive(&state, 101).await, None);
+        assert!(state.is_gap_slot(101));
+    }
+
+    #[tokio::test]
+    async fn the_live_copy_of_a_repaired_slot_is_skipped() {
+        let state = state();
+        assert_eq!(receive(&state, 100).await, Some(false));
+        assert_eq!(receive_with_parent(&state, 102, 101).await, Some(false));
+        state.remove_slot_from_gaps_list(101);
+
+        assert_eq!(receive(&state, 101).await, None);
+    }
+
+    #[tokio::test]
+    async fn a_late_parent_of_the_first_block_is_saved_once() {
+        let state = state();
+        assert_eq!(receive_with_parent(&state, 102, 101).await, Some(false));
+        assert_eq!(receive(&state, 101).await, Some(false));
+        assert_eq!(receive(&state, 101).await, None);
+        assert_eq!(receive(&state, 102).await, None);
+    }
+
+    #[tokio::test]
+    async fn a_second_blockhash_for_a_saved_slot_is_skipped() {
+        let state = state();
+        assert_eq!(receive(&state, 100).await, Some(false));
+        assert_eq!(receive(&state, 101).await, Some(false));
+        assert_eq!(state.check_slot_gap(101, "other", 100, "h100").await, None);
+        assert_eq!(*state.last_blockhash_received.lock().unwrap(), "h101");
+    }
 }
