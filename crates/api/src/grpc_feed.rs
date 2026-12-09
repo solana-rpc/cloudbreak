@@ -7,7 +7,7 @@
 //! the processed store, the mint cache and the gPA cache feed. The slot syncronizer anchor goes to
 //! the processed store. The task ends only when the subscription task ends, which is its panic on give-up.
 
-use std::sync::{Arc, Mutex, atomic::AtomicBool};
+use std::sync::{Arc, atomic::AtomicBool};
 
 use cloudbreak_core::ApiGrpcConfig;
 use cloudbreak_core::modules::grpc::subscribe_grpc_with_reconnection;
@@ -36,13 +36,11 @@ pub fn spawn(
     let mint_cache = mint_cache.clone();
     let gpa_feed = gpa_feed.clone();
     let (tx, mut rx) = mpsc::channel(grpc.sources_channel_size);
-    let last_slot_received = Arc::new(Mutex::new(0));
     // Detached: `lib.rs` panics when the consumer loop below ends.
     drop(subscribe_grpc_with_reconnection(
         grpc,
         CommitmentLevel::Processed,
         tx,
-        last_slot_received.clone(),
         Arc::new(AtomicBool::new(false)),
         None,
     ));
@@ -57,12 +55,6 @@ pub fn spawn(
                     let Some(UpdateOneof::Block(block)) = update.update_oneof else {
                         continue;
                     };
-                    {
-                        let mut last = last_slot_received
-                            .lock()
-                            .expect("Failed to lock last_slot_received");
-                        *last = (*last).max(block.slot);
-                    }
                     mint_cache.api().on_block(&block);
                     if gpa_feed.on_block(&block) {
                         let gpa_feed = gpa_feed.clone();

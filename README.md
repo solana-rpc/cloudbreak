@@ -416,7 +416,7 @@ Shared across all services. Controls the SeaORM/SQLx connection pool and query t
 | `max-grpc-errors`      | `usize`  | **required**      | Max gRPC errors before attempting reconnection (always reconnects on stream `None`). |
 | `reconnect-give-up`    | `Duration` | `"600s"`        | How long to keep retrying (re)connection/subscription before giving up and panicking. |
 | `reconnect-backoff`    | `Duration` | `"5s"`          | Delay between (re)connection/subscription attempts.                                  |
-| `reconnect-from-slot-retain` | `Duration` | `"300s"`  | How long a reconnection keeps replaying from the last received slot before dropping `from_slot` (the server may no longer have it buffered). |
+| `reconnect-from-slot-retain` | `Duration` | `"300s"`  | How long a reconnection keeps replaying from the parent of the last forwarded block before dropping `from_slot` (the server may no longer have it buffered). |
 
 #### `[programs]`
 
@@ -569,7 +569,7 @@ The API gRPC feed: one Yellowstone subscription to blocks with accounts at proce
 | `max-grpc-errors`            | `usize`    | `1`      | Max gRPC errors before attempting reconnection (always reconnects on stream `None`). |
 | `reconnect-give-up`          | `Duration` | `"600s"` | How long to keep retrying (re)connection/subscription before the API panics.        |
 | `reconnect-backoff`          | `Duration` | `"5s"`   | Delay between (re)connection/subscription attempts.                                 |
-| `reconnect-from-slot-retain` | `Duration` | `"300s"` | How long a reconnection keeps replaying from the last received slot.                |
+| `reconnect-from-slot-retain` | `Duration` | `"300s"` | How long a reconnection keeps replaying from the parent of the last forwarded block.|
 
 #### `[mint-cache]` (optional)
 

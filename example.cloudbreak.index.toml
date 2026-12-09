@@ -70,7 +70,7 @@ channel-size = 1000
 reconnect-give-up = "600s"
 # Delay between (re)connection/subscription attempts
 reconnect-backoff = "5s"
-# How long a reconnection keeps replaying from the last received slot before dropping from_slot
+# How long a reconnection keeps replaying from the parent of the last forwarded block before dropping from_slot
 reconnect-from-slot-retain = "300s"
 
 [metrics]

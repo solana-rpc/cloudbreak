@@ -202,7 +202,6 @@ pub async fn run(config: &str) -> CloudbreakResult<()> {
         config.grpc.clone(),
         CommitmentLevel::Confirmed,
         buffer_channel_tx,
-        indexer_state.self_healing_state.last_slot_received.clone(),
         grpc_cancel.clone(),
         Some(db.clone()),
     );

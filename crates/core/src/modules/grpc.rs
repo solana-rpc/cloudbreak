@@ -76,7 +76,6 @@ pub fn subscribe_grpc_with_reconnection(
     grpc: GrpcConfig,
     commitment: CommitmentLevel,
     buffer_channel_tx: Sender<SubscribeUpdate>,
-    last_slot_received: Arc<Mutex<u64>>,
     cancel: Arc<AtomicBool>,
     db: Option<DatabaseConnection>,
 ) -> JoinHandle<()> {
@@ -84,6 +83,8 @@ pub fn subscribe_grpc_with_reconnection(
         let _guard = metrics::TokioTaskCounterGuard::new("grpc");
         let mut log_first_message = true;
         let mut reconnect_failed_since: Option<Instant> = None;
+        // (slot, parent_slot) of the highest block pushed into the channel, across runs.
+        let highest_pushed = Arc::new(Mutex::new((0u64, 0u64)));
 
         let give_up = grpc.reconnect_give_up;
         let backoff = grpc.reconnect_backoff;
@@ -146,16 +147,15 @@ pub fn subscribe_grpc_with_reconnection(
                 }
             };
 
-            // Replay from the last received slot on reconnect, but only while we have been failing
-            // for less than `from_slot_retain`; after that, drop it since the server may no longer
-            // have that slot buffered.
+            // Resume from the parent of the highest pushed block: queued blocks are not asked for
+            // again, and a parent that arrives after its child is not lost. Dropped after the retain.
             let keep_from_slot =
                 reconnect_failed_since.is_none_or(|started| started.elapsed() < from_slot_retain);
             let from_slot = if keep_from_slot {
-                let last = *last_slot_received
+                let (slot, parent_slot) = *highest_pushed
                     .lock()
-                    .expect("Failed to lock last_slot_received");
-                (last != 0).then_some(last + 1)
+                    .expect("Failed to lock highest_pushed");
+                (slot != 0).then_some(parent_slot)
             } else {
                 None
             };
@@ -218,7 +218,7 @@ pub fn subscribe_grpc_with_reconnection(
             let mut grpc_current_errors = 0;
 
             let buffer_channel_tx_clone = buffer_channel_tx.clone();
-            let last_slot_received = last_slot_received.clone();
+            let highest_pushed = highest_pushed.clone();
             let cancel_clone = cancel.clone();
             let max_grpc_errors = grpc.max_grpc_errors;
 
@@ -283,7 +283,9 @@ pub fn subscribe_grpc_with_reconnection(
 
                     match update {
                         Ok(update) => {
+                            let mut pushed_block = None;
                             if let Some(UpdateOneof::Block(block)) = &update.update_oneof {
+                                pushed_block = Some((block.slot, block.parent_slot));
                                 last_block_received_at = Instant::now();
                                 received_block = true;
 
@@ -301,6 +303,14 @@ pub fn subscribe_grpc_with_reconnection(
                                 .send(update)
                                 .await
                                 .expect("Failed to send update to buffer channel");
+                            if let Some(block) = pushed_block {
+                                let mut highest = highest_pushed
+                                    .lock()
+                                    .expect("Failed to lock highest_pushed");
+                                if block.0 > highest.0 {
+                                    *highest = block;
+                                }
+                            }
                         }
                         Err(e) => {
                             stream_errored = true;
@@ -322,9 +332,10 @@ pub fn subscribe_grpc_with_reconnection(
 
                 tracing::error!(
                     "Breaking out of grpc subscription loop at slot: {} - buffer_channel_size: {}",
-                    *last_slot_received
+                    highest_pushed
                         .lock()
-                        .expect("Failed to lock last_slot_received"),
+                        .expect("Failed to lock highest_pushed")
+                        .0,
                     buffer_channel_size,
                 );
 
