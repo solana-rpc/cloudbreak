@@ -96,6 +96,19 @@ async fn get_table_size_from_table(db: &DatabaseConnection, table: &str) {
 async fn get_single_table_size(db: &DatabaseConnection, table: &str) {
     println!("=== Table: {} ===", table);
 
+    // The snapshot load drops its temp tables when it finishes.
+    let exists_query = format!("SELECT to_regclass('{table}') IS NOT NULL AS present");
+    let present: bool = db
+        .query_one(Statement::from_string(DbBackend::Postgres, exists_query))
+        .await
+        .expect("Failed to check whether the table exists")
+        .and_then(|row| row.try_get("", "present").ok())
+        .unwrap_or(false);
+    if !present {
+        println!("not present");
+        return;
+    }
+
     let size_query = format!(
         r#"
       SELECT 

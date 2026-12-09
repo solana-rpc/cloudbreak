@@ -304,7 +304,26 @@ pub async fn clean_up_duplicated_accounts(
 
     tracing::info!(target: "clean_up_duplicated_accounts", "cleaned up {} duplicated accounts", rows_affected);
 
+    drop_snapshot_temp_tables(database).await;
+
     Ok(())
+}
+
+/// Drops the per-version scratch tables once the duplicate cleanup has used them. A failure only
+/// leaves disk in use, so it is logged and the load goes on.
+async fn drop_snapshot_temp_tables(database: &DatabaseConnection) {
+    let start_time = Instant::now();
+    match database
+        .execute_unprepared(include_str!("db/drop_snapshot_temp_tables.sql"))
+        .await
+    {
+        Ok(_) => {
+            tracing::info!(target: "clean_up_duplicated_accounts", "dropped snapshot temp tables in {} seconds", start_time.elapsed().as_secs_f64());
+        }
+        Err(e) => {
+            tracing::error!(target: "clean_up_duplicated_accounts", "failed to drop snapshot temp tables: {e}");
+        }
+    }
 }
 
 pub async fn add_primary_key_to_temp_snapshot_account_versions_table(
