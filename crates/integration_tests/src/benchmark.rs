@@ -6,10 +6,10 @@
 use crate::{
     config::{
         BenchmarkArgs, BenchmarkConfig, ComparisonConfig, Config, DbCheckConfig, PrintConfig,
-        RetryInPlaceConfig, RpcEndpoint,
+        RetryInPlaceConfig, RpcEndpoint, SourceConfig, StreamMode,
     },
     db_check::{self, DbProbeCtx},
-    response_comparison, sources, utils,
+    report, response_comparison, sources, utils,
 };
 use anyhow::Result;
 use clap::ValueEnum;
@@ -19,9 +19,10 @@ use std::{
     sync::Arc,
     time::{Duration, Instant, SystemTime},
 };
-use tokio::sync::Semaphore;
+use tokio::sync::{Semaphore, watch};
 
-#[derive(Clone, Debug, ValueEnum, PartialEq, Copy)]
+#[derive(Clone, Debug, ValueEnum, PartialEq, Copy, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum RequestType {
     Gpa,
     Gtabo,
@@ -51,6 +52,8 @@ pub async fn run(args: &BenchmarkArgs) -> Result<()> {
         db_check,
         print_config,
         retry_in_place,
+        streams: extra_streams,
+        report: report_config,
     } = config;
 
     // Install the tracing subscriber with TOML-derived per-target overrides
@@ -66,15 +69,6 @@ pub async fn run(args: &BenchmarkArgs) -> Result<()> {
         start_on_first_request,
         target_gbits,
     } = benchmark;
-
-    // Shared bandwidth meter: always totals both estimated and actual rpc1 bytes
-    // (for the summary) and, when `target_gbits` is set, paces dispatch with a
-    // zero-burst token bucket charged off each request's estimated size.
-    let bw_meter = Arc::new(crate::bandwidth::BwMeter::new(target_gbits));
-
-    let retry_with_context = source.retry_with_context();
-    let replay_once = source.replay_once();
-    let mut requests_rx = sources::load_requests_from_source(&source, request_type).await?;
 
     let client = crate::utils::http_client_builder()
         // .pool_max_idle_per_host(0)
@@ -103,24 +97,270 @@ pub async fn run(args: &BenchmarkArgs) -> Result<()> {
         None
     };
 
+    // Stream 1 is the CLI request type with `[source]`; `[[streams]]` add more traffic.
+    let main_mode = if comparison.is_some() {
+        StreamMode::Checked
+    } else {
+        StreamMode::Load
+    };
+    let mut streams =
+        vec![Stream::new(request_type, main_mode, target_rps.levels(), source).await?];
+    for extra in extra_streams {
+        if extra.mode == StreamMode::Checked && (comparison.is_none() || rpc2.is_none()) {
+            anyhow::bail!("a checked stream needs [rpc2] and [comparison] in the config");
+        }
+        streams.push(
+            Stream::new(
+                extra.request_type,
+                extra.mode,
+                extra.target_rps.levels(),
+                extra.source,
+            )
+            .await?,
+        );
+    }
+    let level_count = validate_levels(&streams)?;
+
+    let endpoints = report::probe_endpoints(&client, &rpc1, rpc2.as_ref()).await;
+    let started_at = chrono::Utc::now();
+
+    let ctx = PhaseContext {
+        client,
+        rpc1,
+        rpc2,
+        db_check,
+        print_config,
+        retry_in_place,
+        max_in_flight,
+        duration_secs,
+    };
+
+    let mut total_mismatches = 0;
+    let mut total_no_context_mismatches = 0;
+    for level in 0..level_count {
+        // Shared bandwidth meter: always totals both estimated and actual rpc1 bytes
+        // (for the summary) and, when `target_gbits` is set, paces dispatch with a
+        // zero-burst token bucket charged off each request's estimated size.
+        let bw_meter = Arc::new(crate::bandwidth::BwMeter::new(target_gbits));
+
+        let phases = streams.iter_mut().enumerate().map(|(index, stream)| {
+            let rps = stream.levels[level.min(stream.levels.len() - 1)];
+            let comparison = match stream.mode {
+                StreamMode::Checked => comparison.clone(),
+                StreamMode::Load => None,
+            };
+            let db_probe_pool = if index == 0 {
+                db_probe_pool.clone()
+            } else {
+                None
+            };
+            run_stream_level(
+                stream,
+                rps,
+                comparison,
+                db_probe_pool,
+                start_on_first_request && level == 0,
+                &ctx,
+                bw_meter.clone(),
+            )
+        });
+        let outcomes = futures::future::join_all(phases).await;
+
+        for (index, (stream, mut outcome)) in streams.iter_mut().zip(outcomes).enumerate() {
+            println!(
+                "\n### Stream {} ({}, {}), load level {}/{}: {} req/s",
+                index + 1,
+                stream.request_type.rpc_method(),
+                match stream.mode {
+                    StreamMode::Checked => "checked",
+                    StreamMode::Load => "load",
+                },
+                level + 1,
+                level_count,
+                outcome.rps,
+            );
+            outcome.stats.print_summary(
+                outcome.dropped,
+                ctx.retry_in_place.enabled,
+                bw_meter.est_bytes(),
+                bw_meter.actual_bytes(),
+                target_gbits,
+            );
+            total_mismatches += outcome.stats.total_mismatches;
+            total_no_context_mismatches += outcome.stats.total_no_context_mismatches;
+            stream.results.push(outcome.level_result(&ctx));
+        }
+    }
+
+    let report = report::Report::build(
+        &report_config,
+        started_at,
+        endpoints,
+        duration_secs,
+        target_gbits,
+        &streams,
+    )?;
+    report.write(&report_config.output_dir)?;
+
+    if total_mismatches > 0 {
+        anyhow::bail!(
+            "{} mismatch(es) detected (excluding {} no-context mismatches)",
+            total_mismatches,
+            total_no_context_mismatches,
+        );
+    }
+
+    Ok(())
+}
+
+/// Settings shared by every stream and load level of a run.
+struct PhaseContext {
+    client: reqwest::Client,
+    rpc1: RpcEndpoint,
+    rpc2: Option<RpcEndpoint>,
+    db_check: Option<DbCheckConfig>,
+    print_config: PrintConfig,
+    retry_in_place: RetryInPlaceConfig,
+    max_in_flight: usize,
+    duration_secs: u64,
+}
+
+/// One traffic stream and the position of its request source between load levels.
+pub(crate) struct Stream {
+    pub(crate) request_type: RequestType,
+    pub(crate) mode: StreamMode,
+    pub(crate) levels: Vec<f64>,
+    pub(crate) source: SourceConfig,
+    pub(crate) results: Vec<report::LevelResult>,
+    requests_rx: watch::Receiver<Vec<sources::BenchRequest>>,
+    retry_with_context: bool,
+    replay_once: bool,
+    idx: usize,
+    pending: VecDeque<sources::BenchRequest>,
+    drained_initial: bool,
+}
+
+impl Stream {
+    async fn new(
+        request_type: RequestType,
+        mode: StreamMode,
+        levels: Vec<f64>,
+        source: SourceConfig,
+    ) -> Result<Self> {
+        let requests_rx = sources::load_requests_from_source(&source, request_type).await?;
+        Ok(Self {
+            request_type,
+            mode,
+            levels,
+            retry_with_context: source.retry_with_context(),
+            replay_once: source.replay_once(),
+            source,
+            results: Vec::new(),
+            requests_rx,
+            idx: 0,
+            pending: VecDeque::new(),
+            drained_initial: false,
+        })
+    }
+
+    /// Number of requests the source holds now.
+    pub(crate) fn loaded_requests(&self) -> usize {
+        self.requests_rx.borrow().len()
+    }
+}
+
+/// Every stream has one level or the same number of levels; returns that number.
+fn validate_levels(streams: &[Stream]) -> Result<usize> {
+    let level_count = streams.iter().map(|s| s.levels.len()).max().unwrap_or(0);
+    for stream in streams {
+        if stream.levels.is_empty() || stream.levels.iter().any(|rps| *rps <= 0.0) {
+            anyhow::bail!(
+                "{:?}: target_rps needs at least one rate, and every rate must be above 0",
+                stream.request_type
+            );
+        }
+        if stream.levels.len() != 1 && stream.levels.len() != level_count {
+            anyhow::bail!(
+                "{:?}: target_rps has {} levels; give 1 level or the same {} levels as the other streams",
+                stream.request_type,
+                stream.levels.len(),
+                level_count
+            );
+        }
+    }
+    Ok(level_count)
+}
+
+/// Results of one stream at one load level.
+struct LevelOutcome {
+    rps: f64,
+    stats: BenchStats,
+    dropped: u64,
+    sent: u64,
+}
+
+impl LevelOutcome {
+    fn level_result(&self, ctx: &PhaseContext) -> report::LevelResult {
+        let compared = self.stats.total_compared > 0;
+        report::LevelResult {
+            rps: self.rps,
+            requests: self.sent,
+            dropped: self.dropped,
+            errors: self.stats.total_errors,
+            timeouts: self.stats.total_timeouts,
+            diffs: compared.then_some(self.stats.total_mismatches),
+            no_context_diffs: compared.then_some(self.stats.total_no_context_mismatches),
+            rpc1: self.stats.latency(&ctx.rpc1.name),
+            rpc2: ctx
+                .rpc2
+                .as_ref()
+                .filter(|_| compared)
+                .and_then(|rpc2| self.stats.latency(&rpc2.name)),
+        }
+    }
+}
+
+/// Sends one stream's requests at `rps` for `duration_secs` and collects the results.
+async fn run_stream_level(
+    stream: &mut Stream,
+    rps: f64,
+    comparison: Option<ComparisonConfig>,
+    db_probe_pool: Option<Arc<sea_orm::DatabaseConnection>>,
+    start_on_first_request: bool,
+    ctx: &PhaseContext,
+    bw_meter: Arc<crate::bandwidth::BwMeter>,
+) -> LevelOutcome {
+    let request_type = stream.request_type;
+    let retry_with_context = stream.retry_with_context;
+    let replay_once = stream.replay_once;
+    let duration_secs = ctx.duration_secs;
+    let mut requests_rx = stream.requests_rx.clone();
+    let mut idx = stream.idx;
+    let mut pending = std::mem::take(&mut stream.pending);
+    let mut drained_initial = stream.drained_initial;
+
     // New: constant-rate spawner with result collection
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let semaphore = Arc::new(Semaphore::new(max_in_flight)); // e.g., 100
-    let mut ticker = tokio::time::interval(Duration::from_secs_f64(1.0 / target_rps));
+    let semaphore = Arc::new(Semaphore::new(ctx.max_in_flight)); // e.g., 100
+    let mut ticker = tokio::time::interval(Duration::from_secs_f64(1.0 / rps));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let dropped_count = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let dropped_count_spawner = dropped_count.clone();
-    let rpc1_name = rpc1.name.clone();
-    let retry_in_place_enabled = retry_in_place.enabled;
+    let sent_count = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let sent_count_spawner = sent_count.clone();
+    let rpc1_name = ctx.rpc1.name.clone();
     let bw_meter_spawner = bw_meter.clone();
+    let client = ctx.client.clone();
+    let rpc1 = ctx.rpc1.clone();
+    let rpc2 = ctx.rpc2.clone();
+    let db_check = ctx.db_check.clone();
+    let print_config = ctx.print_config.clone();
+    let retry_in_place = ctx.retry_in_place.clone();
 
     // Spawner loop (runs for `duration` seconds)
-    tokio::spawn(async move {
+    let spawner = tokio::spawn(async move {
         let mut deadline =
             (!start_on_first_request).then(|| Instant::now() + Duration::from_secs(duration_secs));
-        let mut idx: usize = 0;
-        let mut pending: VecDeque<sources::BenchRequest> = VecDeque::new();
-        let mut drained_initial = false;
 
         // Will make the requests loop infinitely until the deadline is reached
         loop {
@@ -175,6 +415,7 @@ pub async fn run(args: &BenchmarkArgs) -> Result<()> {
                     // has refilled. Only dispatched (non-dropped) requests are
                     // charged. No-op for requests without an estimate.
                     bw_meter_spawner.acquire_for(est_bytes).await;
+                    sent_count_spawner.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 
                     let tx = tx.clone();
                     let client = client.clone();
@@ -188,6 +429,7 @@ pub async fn run(args: &BenchmarkArgs) -> Result<()> {
                     let bw_meter = bw_meter_spawner.clone();
 
                     tokio::spawn(async move {
+                        let failure_tx = tx.clone();
                         if let Err(e) = process_request(
                             &client,
                             &rpc1,
@@ -206,6 +448,7 @@ pub async fn run(args: &BenchmarkArgs) -> Result<()> {
                         .await
                         {
                             tracing::error!("process_request Error: {}", e);
+                            let _ = failure_tx.send(BenchResult::failed(&rpc1.name, &e));
                         }
 
                         drop(permit);
@@ -216,6 +459,8 @@ pub async fn run(args: &BenchmarkArgs) -> Result<()> {
                 }
             }
         }
+
+        (requests_rx, idx, pending, drained_initial)
     });
 
     let mut stats = BenchStats::new(rpc1_name);
@@ -223,24 +468,22 @@ pub async fn run(args: &BenchmarkArgs) -> Result<()> {
         stats.record(result);
     }
 
-    let dropped = dropped_count.load(std::sync::atomic::Ordering::Relaxed);
-    stats.print_summary(
-        dropped,
-        retry_in_place_enabled,
-        bw_meter.est_bytes(),
-        bw_meter.actual_bytes(),
-        target_gbits,
-    );
-
-    if stats.total_mismatches > 0 {
-        anyhow::bail!(
-            "{} mismatch(es) detected (excluding {} no-context mismatches)",
-            stats.total_mismatches,
-            stats.total_no_context_mismatches,
-        );
+    match spawner.await {
+        Ok((next_rx, next_idx, next_pending, next_drained)) => {
+            stream.requests_rx = next_rx;
+            stream.idx = next_idx;
+            stream.pending = next_pending;
+            stream.drained_initial = next_drained;
+        }
+        Err(e) => tracing::error!("stream spawner task failed: {}", e),
     }
 
-    Ok(())
+    LevelOutcome {
+        rps,
+        stats,
+        dropped: dropped_count.load(std::sync::atomic::Ordering::Relaxed),
+        sent: sent_count.load(std::sync::atomic::Ordering::Relaxed),
+    }
 }
 
 pub struct BenchResult {
@@ -256,6 +499,39 @@ pub struct BenchResult {
     /// surfacing the rescue count in the summary; doesn't affect the
     /// match/mismatch tallies (those reflect the final verdict).
     recovered_by_retry: bool,
+    /// Set when the request failed (transport error, timeout, bad response).
+    failure: Option<Failure>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Failure {
+    Timeout,
+    Error,
+}
+
+impl BenchResult {
+    fn failed(rpc_name: &str, error: &anyhow::Error) -> Self {
+        let timeout = error.chain().any(|cause| {
+            cause
+                .downcast_ref::<reqwest::Error>()
+                .is_some_and(reqwest::Error::is_timeout)
+        });
+        Self {
+            duration: 0,
+            size: 0,
+            encoding: String::new(),
+            rpc_name: rpc_name.to_string(),
+            correct_response: None,
+            slots_behind: None,
+            no_context_mismatch: false,
+            recovered_by_retry: false,
+            failure: Some(if timeout {
+                Failure::Timeout
+            } else {
+                Failure::Error
+            }),
+        }
+    }
 }
 
 /// Result of one full comparison pass (rpc1 + rpc2 + slot compensation +
@@ -455,6 +731,7 @@ async fn process_request(
             slots_behind: None,
             no_context_mismatch: false,
             recovered_by_retry: false,
+            failure: None,
         }) {
             tracing::error!("results_tx.send Error: {}", e);
         }
@@ -542,6 +819,7 @@ async fn process_request(
         slots_behind: None,
         no_context_mismatch: false,
         recovered_by_retry: false,
+        failure: None,
     }) {
         tracing::error!("results_tx.send Error: {}", e);
     }
@@ -602,6 +880,7 @@ async fn process_request(
             slots_behind: None,
             no_context_mismatch: false,
             recovered_by_retry: false,
+            failure: None,
         }) {
             tracing::error!("results_tx.send Error: {}", e);
         }
@@ -614,6 +893,7 @@ async fn process_request(
             slots_behind: None,
             no_context_mismatch: false,
             recovered_by_retry: false,
+            failure: None,
         }) {
             tracing::error!("results_tx.send Error: {}", e);
         }
@@ -647,6 +927,7 @@ async fn process_request(
         slots_behind: verdict_outcome.compare_result.context_matches.slots_behind,
         no_context_mismatch: verdict_outcome.compare_result.is_no_context_mismatch(),
         recovered_by_retry,
+        failure: None,
     }) {
         tracing::error!("results_tx.send Error: {}", e);
     }
@@ -758,6 +1039,8 @@ struct BenchStats {
     total_with_context: u64,
     total_compared: u64,
     slot_diffs: Vec<i64>,
+    total_errors: u64,
+    total_timeouts: u64,
 }
 
 impl BenchStats {
@@ -774,10 +1057,42 @@ impl BenchStats {
             total_with_context: 0,
             total_compared: 0,
             slot_diffs: Vec::new(),
+            total_errors: 0,
+            total_timeouts: 0,
         }
     }
 
+    /// Latency percentiles over every response from `rpc_name`.
+    fn latency(&self, rpc_name: &str) -> Option<report::Latency> {
+        let mut durations: Vec<u128> = self
+            .buckets
+            .iter()
+            .filter(|(key, _)| key.rpc_name == rpc_name)
+            .flat_map(|(_, durations)| durations.iter().copied())
+            .collect();
+        if durations.is_empty() {
+            return None;
+        }
+        durations.sort_unstable();
+        Some(report::Latency {
+            p50: percentile(&durations, 50.0),
+            p95: percentile(&durations, 95.0),
+            p99: percentile(&durations, 99.0),
+        })
+    }
+
     fn record(&mut self, result: BenchResult) {
+        match result.failure {
+            Some(Failure::Timeout) => {
+                self.total_timeouts += 1;
+                return;
+            }
+            Some(Failure::Error) => {
+                self.total_errors += 1;
+                return;
+            }
+            None => {}
+        }
         self.total_requests += 1;
 
         match result.correct_response {
@@ -858,6 +1173,13 @@ impl BenchStats {
             );
         }
 
+        if self.total_errors + self.total_timeouts > 0 {
+            println!(
+                "Failed requests: {} errors, {} timeouts",
+                self.total_errors, self.total_timeouts,
+            );
+        }
+
         if self.total_matches + self.total_mismatches + self.total_no_context_mismatches > 0 {
             println!(
                 "Comparisons: {} matches, {} mismatches, {} no-context mismatches (possible slot lag)",
@@ -882,7 +1204,7 @@ impl BenchStats {
             count: usize,
             avg: f64,
             p50: u128,
-            p90: u128,
+            p95: u128,
             p99: u128,
         }
 
@@ -896,7 +1218,7 @@ impl BenchStats {
                     count,
                     avg: durations.iter().sum::<u128>() as f64 / count as f64,
                     p50: percentile(durations, 50.0),
-                    p90: percentile(durations, 90.0),
+                    p95: percentile(durations, 95.0),
                     p99: percentile(durations, 99.0),
                 },
             );
@@ -957,12 +1279,12 @@ impl BenchStats {
                 "N",
                 "Avg",
                 "P50",
-                "P90",
+                "P95",
                 "P99",
                 "N",
                 "Avg",
                 "P50",
-                "P90",
+                "P95",
                 "P99",
                 "P50 diff"
             );
@@ -986,7 +1308,7 @@ impl BenchStats {
                     match s {
                         Some(st) => format!(
                             "{:>8} {:>8.1} {:>8} {:>8} {:>8}",
-                            st.count, st.avg, st.p50, st.p90, st.p99
+                            st.count, st.avg, st.p50, st.p95, st.p99
                         ),
                         None => format!("{:>8} {:>8} {:>8} {:>8} {:>8}", "-", "-", "-", "-", "-"),
                     }
@@ -1014,7 +1336,7 @@ impl BenchStats {
             let name = &rpc_names[0];
             println!(
                 "\n{:<15} {:<15} {:>6} {:>10} {:>8} {:>8} {:>8}",
-                "Size", "Encoding", "Count", "Avg(ms)", "P50", "P90", "P99",
+                "Size", "Encoding", "Count", "Avg(ms)", "P50", "P95", "P99",
             );
             println!("{}", "-".repeat(w));
 
@@ -1027,7 +1349,7 @@ impl BenchStats {
                 if let Some(st) = computed.get(&key) {
                     println!(
                         "{:<15} {:<15} {:>6} {:>10.1} {:>8} {:>8} {:>8}",
-                        size, enc, st.count, st.avg, st.p50, st.p90, st.p99,
+                        size, enc, st.count, st.avg, st.p50, st.p95, st.p99,
                     );
                 }
             }

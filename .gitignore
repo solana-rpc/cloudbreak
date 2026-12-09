@@ -6,3 +6,6 @@ sidecar_response.json
 .env
 .claude/settings.local.json
 __pycache__/
+
+# Integration-test report output
+/integration_test_report/

@@ -10,7 +10,10 @@ Benchmarking and correctness testing tool for Solana RPC endpoints.
 - **Slot compensation**: When two endpoints return different data, the tool checks if the difference is due to a slot lag. If enabled, it fires concurrent requests to **both** endpoints at regular intervals, collecting all responses. It then searches for the first pair (one from each endpoint) that share the same slot, and uses that pair for comparison. This avoids the ping-pong problem where sequential retries on the behind endpoint can never converge because the chain keeps advancing (especially with `processed` commitment). The initial slot difference is still recorded in statistics. **Important**: slot compensation only activates when both responses include `result.context.slot` (i.e. the request was made with `withContext: true`). If the responses have no context, mismatches are reported as-is with no retries. For `getProgramAccounts`, context is only present if the request explicitly includes `withContext: true`; `getTokenAccountsByOwner` and `getTokenAccountsByDelegate` always return context.
 - **Live request sources**: Requests can come from a static JSON file or be fetched live from VictoriaLogs. The VictoriaLogs source refreshes every 60 seconds in the background, so the request pool evolves during long runs.
 - **Automatic context injection**: When `inject_context = true` on a VictoriaLogs source, the tool automatically retries no-context mismatches by re-sending the request with `withContext: true` injected and running slot compensation. Only after this second attempt does it decide whether the mismatch is real — suppressing false positives caused by slot lag on requests that were originally sent without context.
-- **Latency histograms**: At the end of a run, prints avg, P50, P90, P99 latencies broken down by endpoint name, response size category, and encoding.
+- **Load levels**: `target_rps` takes one rate or a list of rates. The tool runs each rate for `duration_secs`, one after the other, and prints a summary per level.
+- **Mixed traffic**: `[[streams]]` adds more methods that run at the same time as the main one. A stream is `checked` (responses compared with rpc2) or `load` (sent to rpc1 only, to add load).
+- **Integration-test report**: every `benchmark` run writes `report.json` and `report.md`. The Markdown goes into the PR Testing section. See [Integration-test report](#integration-test-report).
+- **Latency histograms**: At the end of a run, prints avg, P50, P95, P99 latencies broken down by endpoint name, response size category, and encoding.
 - **Correctness summary**: Reports match/mismatch counts, the percentage of responses that include context slots, and a histogram of slot differences between endpoints. Mismatches where both responses lack context are tracked separately as "no-context mismatches" since the difference may be caused by unverifiable slot lag.
 - **Granular logging**: Uses `tracing` with per-target filtering (`bench_request`, `bench_compare::*`, `bench_source`, `bench_sample`) so you can tune verbosity with `RUST_LOG` without touching code. The `[print_config]` TOML section can also inject `<target>=off` directives that **override** `RUST_LOG` via `EnvFilter`'s longest-target-prefix rule — letting you silence specific event classes (matches, mismatches, rescues, errors, …) from config alone.
 - **Print filtering**: A `[print_config]` section lets you suppress noise by setting minimum thresholds on response size, duration, and account count — all three must be met for a log line to appear.
@@ -150,9 +153,9 @@ Controls load generation.
 
 | Field           | Default      | Description                                                                                     |
 | --------------- | ------------ | ----------------------------------------------------------------------------------------------- |
-| `target_rps`    | _(required)_ | Target requests per second. Requests are spawned at this rate independently of response latency |
+| `target_rps`    | _(required)_ | Target requests per second, or a list of rates (load levels) such as `[5, 20]`. Requests are spawned at this rate independently of response latency. With a list, each level runs for `duration_secs` |
 | `max_in_flight` | `100`        | Maximum concurrent in-flight requests. Requests beyond this limit are dropped                   |
-| `duration_secs` | `0`          | How long to run in seconds. `0` exits immediately (should be set)                               |
+| `duration_secs` | `0`          | How long each load level runs, in seconds. `0` exits immediately (should be set)                |
 | `target_gbits`  | _(none)_     | Optional bandwidth cap in **Gbit/s**, enforced against the actual received rpc1 response bytes. Works together with `target_rps`: if throughput hits this limit below the target RPS, effective RPS is throttled so the average stays under the cap. Omit (or `0`) to disable — the average Gbit/s is still reported either way |
 
 ### `[source]`
@@ -179,6 +182,8 @@ Fetches real request bodies from a VictoriaLogs instance. Refreshes automaticall
 | `limit`              | `1000`       | Maximum number of log entries to fetch per query                                                                                                                                                                                                                   |
 | `min_request_size`   | _(none)_     | Only include requests where the response was at least this many bytes                                                                                                                                                                                              |
 | `max_request_size`   | _(none)_     | Only include requests where the response was at most this many bytes                                                                                                                                                                                               |
+| `pool_dedicated`     | _(none)_     | Only read requests with this `pool_dedicated` log value. Omit it to read all traffic                                                                                                                                                                                |
+| `backend`            | _(none)_     | Only read requests with this `b_end` (backend) log value. Omit it to read all traffic                                                                                                                                                                               |
 | `encoding`           | _(none)_     | Filter requests by encoding. See [VictoriaLogs encoding filter](#victorialogs-encoding-filter) below. Supports `\|` for multiple (e.g. `"base58\|jsonParsed"`) |
 | `inject_context`     | `false`      | If `true`, when a no-context mismatch is detected, re-sends the request with `withContext: true` injected and runs slot compensation before deciding if it's a real mismatch. Eliminates false positives from slot lag on requests originally sent without context |
 | `poll_interval_secs` | `60`         | How often the background fetcher re-queries VictoriaLogs                                                                                                                                                                                                            |
@@ -239,6 +244,41 @@ Reads all `mismatch_*.json` files from a directory (typically the output of a pr
 | ---------------- | ---------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `path`           | `crates/integration_tests/compare_responses_results` | Directory containing mismatch JSON files                                                                                                                                         |
 | `inject_context` | `false`                                              | If `true`, injects `withContext: true` into each request's params. Useful for GPA requests that were originally sent without context, so that slot compensation works on re-runs |
+
+### `[[streams]]` (optional)
+
+Extra traffic that runs at the same time as the main stream (the CLI request type with `[source]`). The main stream is `checked` when `[comparison]` is set, else `load`.
+
+| Field          | Description                                                                                          |
+| -------------- | ---------------------------------------------------------------------------------------------------- |
+| `request_type` | Same values as the CLI argument, such as `get-account-info`                                          |
+| `target_rps`   | One rate, or one rate per load level. Give 1 level or the same number of levels as the other streams |
+| `mode`         | `checked`: also sent to rpc2 and compared, needs `[rpc2]` and `[comparison]`. `load`: rpc1 only        |
+| `source`       | A source table, same fields as `[source]`                                                            |
+
+```toml
+[[streams]]
+request_type = "get-multiple-accounts"
+target_rps = [100, 400]
+mode = "load"
+source = { type = "json_file", path = "gma_requests.json" }
+```
+
+Load streams send traffic to rpc1 only. Pick a load that fits the machine under test.
+
+### `[report]` (optional)
+
+| Field         | Default                   | Description                                                                                              |
+| ------------- | ------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `output_dir`  | `integration_test_report` | Folder for `report.json` and `report.md`                                                                 |
+| `environment` | _(none)_                  | Free text about the test machines (hardware, Postgres). Optional                                         |
+| `rpc1`        | _(none)_                  | Cloudbreak config files of rpc1: `api`, `indexer`, `migration` paths. The report lists their non-default keys |
+| `rpc2`        | _(none)_                  | Same, when rpc2 is Cloudbreak                                                                            |
+
+```toml
+[report]
+rpc1 = { api = "cloudbreak.api.toml", indexer = "cloudbreak.index.toml", migration = "cloudbreak.migration.toml" }
+```
 
 ### `[comparison]` (optional)
 
@@ -667,9 +707,24 @@ INFO  bench_sample: 📋 SAMPLE ✅
 
 The match icon (`✅` / `❌` / `⚠️`) reflects the comparator's verdict for the dumped pair. Only fires when `[comparison]` is enabled (so `rpc2` exists). To silence: omit the field, set it to `0`, or pass `RUST_LOG=...,bench_sample=off`.
 
+## Integration-test report
+
+Every `benchmark` run writes two files to `[report].output_dir`:
+
+- `report.md`: a folded `<details>` block for the PR Testing section. The summary line shows diffs, errors, streams, load levels, the two versions and the report ID. Inside are the endpoints, config keys, traffic streams, results per level and the full JSON.
+- `report.json`: the same data. The PR check reads it from the description.
+
+The tool reads `getVersion` from both endpoints, so the report shows if each one is Cloudbreak or Agave, its version, and the Cloudbreak commit when the version carries one. It reads `getGenesisHash` from rpc1 to name the network.
+
+Config keys: the tool parses each file from `[report.rpc1]` and `[report.rpc2]` and lists the keys that are not at their default value. It leaves out keys that can hold secrets, URLs or hosts, and any value that looks like a URL or an IP address. Keys with no default are listed too.
+
+The report never names the VictoriaLogs URL, pool or backend. For a JSON file source it shows the file name and the request count.
+
+The `report_id` is the first 8 hex digits of the BLAKE3 hash of the JSON with an empty `report_id`.
+
 ## Output Summary
 
-At the end of a run, a summary is printed to stdout. It has three sections:
+At the end of each load level, a summary is printed to stdout for each stream. It has three sections:
 
 ### 1. Overview
 
@@ -679,6 +734,7 @@ BENCHMARK SUMMARY
 ==========================================================================================
 Duration: 100.0s | Total requests: 1847 | Effective RPS: 18.5 | Avg: 3.421 Gbit/s (cap 5.000 Gbit/s)
 Dropped requests (backpressure): 53 (2.8% of attempted)
+Failed requests: 2 errors, 1 timeouts
 Comparisons: 1423 matches, 5 mismatches, 7 no-context mismatches (possible slot lag)
 Recovered by retry: 18 (would have been mismatches without retry_in_place) (1.26% of compared)
 ```
@@ -691,6 +747,7 @@ The **Recovered by retry** line is only printed when `[retry_in_place]` is enabl
 | Total requests   | Total number of requests sent (to both endpoints combined)                                                                                                                                                                                  |
 | Effective RPS    | `total_requests / duration` — the actual throughput achieved                                                                                                                                                                                |
 | Avg Gbit/s       | Average rpc1 throughput over the run, computed from the actual received response wire bytes (`total_rpc1_bytes * 8 / duration / 1e9`). When `target_gbits` is set, the configured cap is shown in parentheses                                 |
+| Failed requests  | Requests that failed on either endpoint, split into timeouts and other errors (only shown if > 0). They are not in the latency table |
 | Dropped requests | Requests that were not sent because `max_in_flight` was full (only shown if > 0). This can indicate that `max_in_flight` is too low for the target RPS, or that the server is responding too slowly and in-flight requests are accumulating |
 | Comparisons      | Match/mismatch/no-context mismatch counts. No-context mismatches are responses that differ but lack `result.context`, meaning the difference may be due to slot lag that cannot be verified or compensated for                              |
 
@@ -700,7 +757,7 @@ When two endpoints are configured, the table shows both side by side for the sam
 
 ```text
                                  -- cloudbreak                                -- reference
-Size            Encoding               N      Avg      P50      P90      P99         N      Avg      P50      P90      P99  P50 diff
+Size            Encoding               N      Avg      P50      P95      P99         N      Avg      P50      P95      P99  P50 diff
 --------------------------------------------------------------------------------------------------------------------------------------------
 0-1KB           base64               178     93.0       57       86      145       139   7990.0     6696    15515    29931     -99%
 1-10KB          base64               237    218.2       59      115     5249       188   8300.9     6469    16203    27753     -99%
@@ -757,7 +814,7 @@ url = "http://localhost:4001"
 name = "reference"
 
 [benchmark]
-target_rps = 5.0
+target_rps = 5.0  # or a list of load levels: [5.0, 20.0]
 max_in_flight = 100
 duration_secs = 100
 # target_gbits = 1.0  # Optional bandwidth cap (Gbit/s) enforced on actual
@@ -774,7 +831,22 @@ path = "crates/integration_tests/gpa_benchmark_requests.json"
 # limit = 1000
 # min_request_size = 100000
 # encoding = "jsonParsed"
+# pool_dedicated = "example-pool"  # Optional; omit to read all traffic
+# backend = "example-backend"      # Optional `b_end` filter; omit to read all traffic
 # inject_context = true
+
+# Optional extra traffic at the same time; `load` streams go to rpc1 only.
+# [[streams]]
+# request_type = "get-account-info"
+# target_rps = 50.0
+# mode = "load"
+# source = { type = "json_file", path = "account_requests.json" }
+
+# Optional report metadata. The report lists the non-default keys of these files.
+# [report]
+# output_dir = "integration_test_report"
+# environment = "Optional free text about the test machines"
+# rpc1 = { api = "cloudbreak.api.toml", indexer = "cloudbreak.index.toml", migration = "cloudbreak.migration.toml" }
 
 [comparison]
 enable_slot_compensation = true

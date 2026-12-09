@@ -19,9 +19,11 @@ authors = [
 [dependencies]
 anyhow = { workspace = true }
 base64 = { workspace = true }
+blake3 = { workspace = true }
 bs58 = "0.5"
 chrono = "0.4"
 clap = { version = "4", features = ["derive"] }
+cloudbreak-core = { workspace = true }
 futures = { workspace = true }
 hex = "0.4"
 rand = { workspace = true }
