@@ -1406,7 +1406,6 @@ dependencies = [
  "solana-vote-interface",
  "thiserror 2.0.21",
  "tokio",
- "toml",
  "tracing",
  "yellowstone-grpc-proto",
 ]
