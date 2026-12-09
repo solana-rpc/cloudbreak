@@ -35,8 +35,10 @@ use crate::{
 #[derive(Clone)]
 pub struct SelfHealingState {
     pub last_slot_received: Arc<Mutex<u64>>,
-    /// Lowest slot saved from the stream. A block below it was never saved, so it is not a replay.
-    lowest_slot_saved: Arc<AtomicU64>,
+    /// First slot received. Blocks below it are late parents at startup, never part of a gap.
+    first_slot_received: Arc<AtomicU64>,
+    /// Late parents saved below `first_slot_received`, so a replay of one is skipped.
+    saved_below_first: Arc<Mutex<HashSet<u64>>>,
     /// Blockhash of `last_slot_received`, compared against the next block's `parent_blockhash`.
     last_blockhash_received: Arc<Mutex<String>>,
     /// Slots pending repair from a snapshot.
@@ -57,7 +59,8 @@ impl SelfHealingState {
     pub fn new(finalizer: SlotFinalizer, supply_tracker: SupplyTracker) -> Self {
         Self {
             last_slot_received: Arc::new(Mutex::new(0)),
-            lowest_slot_saved: Arc::new(AtomicU64::new(0)),
+            first_slot_received: Arc::new(AtomicU64::new(0)),
+            saved_below_first: Arc::new(Mutex::new(HashSet::new())),
             last_blockhash_received: Arc::new(Mutex::new(String::new())),
             gaps_list: Arc::new(Mutex::new(Vec::new())),
             gap_boundaries: Arc::new(Mutex::new(BTreeSet::new())),
@@ -94,9 +97,10 @@ impl SelfHealingState {
     ///   service is marked unhealthy, and finalization is paused until the gap is filled.
     ///
     /// An out of order block (`slot <= last_slot_received`) does not move the last received slot
-    /// or blockhash. It is saved only when it fills an open gap or lies below every slot saved so
-    /// far. Any other one is a replay (gRPC reconnect, or the live copy of a repaired slot) and is
-    /// skipped. This assumes confirmed blocks do not fork, so a second blockhash is skipped too.
+    /// or blockhash. It is saved only when it fills an open gap, or once when it lies below the
+    /// first slot received. Any other one is a replay (gRPC reconnect, or the live copy of a
+    /// repaired slot) and is skipped. This assumes confirmed blocks do not fork, so a second
+    /// blockhash is skipped too.
     ///
     /// Returns `None` when the block must be skipped, and `Some(true)` for a late gap slot this
     /// live write claimed (see [`Self::resume_after_late_block`]).
@@ -125,16 +129,19 @@ impl SelfHealingState {
             if gaps.contains(&slot) {
                 return claimed.insert(slot).then_some(true);
             }
-            // A late parent of the first block at startup opens no gap but was never saved
-            if slot < self.lowest_slot_saved.load(Ordering::SeqCst) {
-                self.lowest_slot_saved.store(slot, Ordering::SeqCst);
-                return Some(false);
-            }
-            return None;
+            // A late parent at startup opens no gap but was never saved
+            let below_first = slot < self.first_slot_received.load(Ordering::SeqCst);
+            return (below_first
+                && self
+                    .saved_below_first
+                    .lock()
+                    .expect("Failed to lock saved_below_first")
+                    .insert(slot))
+            .then_some(false);
         }
 
         if last_slot_received == 0 {
-            self.lowest_slot_saved.store(slot, Ordering::SeqCst);
+            self.first_slot_received.store(slot, Ordering::SeqCst);
         }
 
         if last_slot_received != 0 && slot > last_slot_received + 1 {
@@ -720,6 +727,16 @@ mod tests {
         state.remove_slot_from_gaps_list(101);
 
         assert_eq!(receive(&state, 101).await, None);
+    }
+
+    #[tokio::test]
+    async fn late_parents_of_the_first_block_are_saved_once_in_any_order() {
+        let state = state();
+        assert_eq!(receive_with_parent(&state, 105, 104).await, Some(false));
+        assert_eq!(receive(&state, 103).await, Some(false));
+        assert_eq!(receive(&state, 104).await, Some(false));
+        assert_eq!(receive(&state, 103).await, None);
+        assert_eq!(receive(&state, 104).await, None);
     }
 
     #[tokio::test]

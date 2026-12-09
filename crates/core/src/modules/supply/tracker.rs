@@ -126,8 +126,8 @@ pub struct SupplySummary {
 
 impl SupplyTracker {
     /// Builds an enabled tracker with a pre-sized cache. `cap` bounds the cache
-    /// entries. `query_timeout` bounds the miss read and the row upsert. `non_circulating` supplies the
-    /// non-circulating lamports of every commit.
+    /// entries. `query_timeout` bounds the miss read and the row upsert.
+    /// `non_circulating` supplies the non-circulating lamports of every commit.
     pub fn new(
         db: DatabaseConnection,
         query_timeout: Duration,
@@ -267,10 +267,6 @@ impl SupplyTracker {
             // The repaired range is applied, so the gap-close skips are void.
             state.gap_closes.clear();
         }
-    }
-
-    pub fn mark_stale(&self) -> bool {
-        self.0.as_deref().is_some_and(Inner::mark_stale)
     }
 
     /// Runs the cache sweep when it is due. Called from the slot watch off the
@@ -617,7 +613,7 @@ mod tests {
     #[test]
     fn stale_tracker_commits_nothing() {
         let t = live_tracker();
-        assert!(t.mark_stale());
+        assert!(t.0.as_deref().unwrap().mark_stale());
         t.finish_block(200, BlockOutcome::Delta { delta: 5 });
         assert_eq!(t.summary().unwrap().total, 1_000);
     }

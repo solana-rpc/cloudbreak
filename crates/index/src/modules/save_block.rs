@@ -266,13 +266,7 @@ pub async fn save_block(
         let mut block_writes_ok = tasks.join_all().await.into_iter().all(|inserted| inserted);
 
         if let Some(handle) = closed_accounts_insert_handle {
-            match handle.await {
-                Ok(inserted) => block_writes_ok &= inserted,
-                Err(e) => {
-                    tracing::error!(target: "save_block_closed_accounts_insert", "failed to insert closed accounts: {:?}", e);
-                    block_writes_ok = false;
-                }
-            }
+            block_writes_ok &= handle.await.expect("closed accounts insert task");
         }
         block_writes_ok
     };

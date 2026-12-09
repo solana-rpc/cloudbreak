@@ -84,7 +84,8 @@
 //! # Footprint
 //!
 //! The cache is pre-sized for the cap and its 10% sweep slack: 1.1M items at
-//! the default cap, which rounds to 2^21 buckets of 65 bytes, about 136 MB [est]. The stake map beside it is about 153 MB [est].
+//! the default cap, which rounds to 2^21 buckets of 65 bytes, about 136 MB
+//! [est]. The stake map beside it is about 153 MB [est].
 //! Steady miss rate ~150 per block at a 1M cap [measured], one ~7-10 ms read.
 //!
 //! # Residuals
