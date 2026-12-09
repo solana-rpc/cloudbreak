@@ -1202,7 +1202,7 @@ checksum = "c8d4a3bb8b1e0c1050499d1815f5ab16d04f0959b233085fb31653fbfc9d98f9"
 
 [[package]]
 name = "cloudbreak"
-version = "0.2.0-dev"
+version = "0.2.0"
 dependencies = [
  "agave-fs",
  "anyhow",
@@ -1233,7 +1233,7 @@ dependencies = [
 
 [[package]]
 name = "cloudbreak-api"
-version = "0.2.0-dev"
+version = "0.2.0"
 dependencies = [
  "agave-feature-set",
  "agave-precompiles",
@@ -1302,7 +1302,7 @@ dependencies = [
 
 [[package]]
 name = "cloudbreak-core"
-version = "0.2.0-dev"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "bincode",
@@ -1335,7 +1335,7 @@ dependencies = [
 
 [[package]]
 name = "cloudbreak-dbtools"
-version = "0.2.0-dev"
+version = "0.2.0"
 dependencies = [
  "clap",
  "hex",
@@ -1349,7 +1349,7 @@ dependencies = [
 
 [[package]]
 name = "cloudbreak-entity"
-version = "0.2.0-dev"
+version = "0.2.0"
 dependencies = [
  "sea-orm",
  "thiserror 2.0.21",
@@ -1357,7 +1357,7 @@ dependencies = [
 
 [[package]]
 name = "cloudbreak-index"
-version = "0.2.0-dev"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "bincode",
@@ -1387,7 +1387,7 @@ dependencies = [
 
 [[package]]
 name = "cloudbreak-migration"
-version = "0.2.0-dev"
+version = "0.2.0"
 dependencies = [
  "async-std",
  "cloudbreak-core",
@@ -1398,7 +1398,7 @@ dependencies = [
 
 [[package]]
 name = "cloudbreak-query-tracker"
-version = "0.2.0-dev"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "cloudbreak-core",
@@ -1420,7 +1420,7 @@ dependencies = [
 
 [[package]]
 name = "cloudbreak-snapshot"
-version = "0.2.0-dev"
+version = "0.2.0"
 dependencies = [
  "agave-fs",
  "anyhow",
@@ -3034,7 +3034,7 @@ dependencies = [
 
 [[package]]
 name = "integration_tests"
-version = "0.2.0-dev"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
