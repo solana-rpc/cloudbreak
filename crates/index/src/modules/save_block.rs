@@ -45,7 +45,8 @@ pub async fn save_block(
     let max_chunk_bytes_data = config.grpc.max_chunk_bytes_data;
 
     let slot = block.slot;
-    let is_repaired = block.blockhash.is_empty();
+    // A late live block that closes a gap goes through the trackers like a snapshot repair.
+    let is_repaired = block.blockhash.is_empty() || self_healing_state.is_gap_slot(slot);
 
     modules::snapshot::process_snapshot_if_needed(
         config.clone(),

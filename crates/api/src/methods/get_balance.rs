@@ -15,8 +15,8 @@ use tracing::Instrument;
 use crate::error::RpcError;
 use crate::http::CloudbreakRpcState;
 use crate::methods::processed;
-use crate::{db_query, metrics};
 use crate::methods::version::response_context;
+use crate::{db_query, metrics};
 
 #[tracing::instrument(name = "get_balance_rpc", skip_all, fields(pubkey = %pubkey))]
 pub async fn get_balance(
@@ -47,7 +47,9 @@ pub async fn get_balance(
             if let Some(min_context_slot) = config.min_context_slot
                 && blocks.slot < min_context_slot
             {
-                return Err(RpcError::MinContextSlotNotReached { context_slot: blocks.slot });
+                return Err(RpcError::MinContextSlotNotReached {
+                    context_slot: blocks.slot,
+                });
             }
             return Ok(RpcResponse {
                 context: response_context(blocks.slot),

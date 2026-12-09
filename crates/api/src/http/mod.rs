@@ -6,7 +6,9 @@
 use crate::error::RpcError;
 use crate::http::server::HttpHandlerResponse;
 use crate::http::server::ResponseBody;
+use crate::metrics;
 use crate::modules::bandwidth;
+use crate::modules::big_mint_scans::BigMintScans;
 use crate::modules::cache::GpaProcessor;
 use crate::modules::supply_cache::SharedSupplySnapshot;
 use crate::modules::vote_accounts_cache::SharedStakesSnapshot;
@@ -20,6 +22,7 @@ use cloudbreak_core::{
 };
 use cloudbreak_entity::slots;
 use hyper::StatusCode;
+use sea_orm::sqlx::{self, PgConnection, Postgres, pool::PoolConnection};
 use sea_orm::{DatabaseConnection, EntityTrait};
 use serde::{Deserialize, Serialize};
 use solana_commitment_config::CommitmentLevel;
@@ -27,6 +30,7 @@ use solana_rpc_client_api::response::Response as RpcResponse;
 use std::num::NonZeroUsize;
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
+use tokio::time::timeout;
 use tracing::Instrument;
 
 #[derive(Clone)]
@@ -128,6 +132,8 @@ pub struct CloudbreakRpcState {
     pub processed: ProcessedAccounts,
     /// The `[mint-cache]` handle. The disabled handle sends every mint lookup to Postgres.
     pub mint_cache: MintCache,
+    /// The `[big-mint-scans]` handle. The disabled handle lets every scan run at once.
+    pub big_mint_scans: BigMintScans,
 }
 
 impl CloudbreakRpcState {
@@ -155,6 +161,7 @@ impl CloudbreakRpcState {
         token_largest_accounts: MethodSection,
         processed: ProcessedAccounts,
         mint_cache: MintCache,
+        big_mint_scans: BigMintScans,
     ) -> Self {
         Self {
             database,
@@ -180,6 +187,7 @@ impl CloudbreakRpcState {
             token_largest_accounts,
             processed,
             mint_cache,
+            big_mint_scans,
         }
     }
 
@@ -231,6 +239,58 @@ impl CloudbreakRpcState {
                 Ok((model.slot as u64, model.block_time))
             }
         }
+    }
+
+    /// A pool connection, under the API query timeout. A method that reads accounts at a slot
+    /// bound acquires it before it reads the bound.
+    pub async fn acquire(&self) -> Result<PoolConnection<Postgres>, RpcError> {
+        let pool = self.database.get_postgres_connection_pool();
+        let pool_state = if pool.num_idle() > 0 { "idle" } else { "empty" };
+        let started = Instant::now();
+        let conn = timeout(self.queries_timeout, pool.acquire())
+            .instrument(tracing::info_span!("db_acquire"))
+            .await
+            .map_err(|_elapsed| {
+                tracing::error!("connection acquire timed out");
+                RpcError::InternalError
+            })?
+            .map_err(|e| {
+                tracing::error!("connection acquire error: {e}");
+                RpcError::InternalError
+            })?;
+        metrics::CLOUDBREAK_API_DB_ACQUIRE_US
+            .with_label_values(&[pool_state])
+            .observe(started.elapsed().as_micros() as f64);
+        Ok(conn)
+    }
+
+    /// Like [`Self::latest_slot_and_block_time`], but reads the `slots` row on `conn`.
+    /// The caller then runs its account query on the same connection.
+    pub async fn latest_slot_and_block_time_on(
+        &self,
+        commitment: CommitmentLevel,
+        conn: &mut PgConnection,
+    ) -> Result<(u64, i64), RpcError> {
+        if self.slot_syncronizer_data.is_some() {
+            return self.latest_slot_and_block_time(commitment).await;
+        }
+        let (slot, block_time, health): (i64, i64, bool) =
+            sqlx::query_as("SELECT slot, block_time, health FROM slots WHERE commitment = $1")
+                .bind(commitment as i32)
+                .fetch_optional(conn)
+                .instrument(tracing::info_span!("slot_db"))
+                .await
+                .map_err(|e| {
+                    tracing::error!("slots query error: {e}");
+                    RpcError::InternalError
+                })?
+                .ok_or(RpcError::InternalError)?;
+
+        if !health {
+            return Err(self.node_unhealthy());
+        }
+
+        Ok((slot as u64, block_time))
     }
 }
 

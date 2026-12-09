@@ -5,7 +5,9 @@
 
 use sea_orm::DbErr;
 use solana_account_decoder::MAX_BASE58_BYTES;
-use solana_rpc_client_api::custom_error::{MinContextSlotNotReachedErrorData, NodeUnhealthyErrorData};
+use solana_rpc_client_api::custom_error::{
+    MinContextSlotNotReachedErrorData, NodeUnhealthyErrorData,
+};
 
 #[derive(thiserror::Error, Debug)]
 pub enum RpcError {

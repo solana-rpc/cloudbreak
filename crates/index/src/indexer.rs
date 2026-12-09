@@ -3,6 +3,7 @@
  * Copyright 2025-2026 Triton One Limited. All rights reserved.
  */
 
+use cloudbreak_core::utils::secret::connect_database;
 use cloudbreak_core::{
     EnvironmentInfo, IndexConfig, Result as CloudbreakResult, TryLoadConfig,
     modules::{
@@ -14,7 +15,7 @@ use cloudbreak_core::{
         supply::{self, SupplyTracker},
     },
 };
-use sea_orm::{ConnectOptions, Database, DatabaseConnection};
+use sea_orm::{ConnectOptions, DatabaseConnection};
 use std::{
     sync::{Arc, Mutex, atomic::AtomicBool},
     time::Duration,
@@ -80,7 +81,7 @@ pub async fn run(config: &str) -> CloudbreakResult<()> {
         pg_opts.options([("statement_timeout", &server_side_timeout)])
     });
 
-    let db = Database::connect(connect_options)
+    let db = connect_database(connect_options)
         .await
         .expect("Failed to connect to database");
 
@@ -88,7 +89,7 @@ pub async fn run(config: &str) -> CloudbreakResult<()> {
         .await
         .expect("Failed to upsert indexer filter");
 
-    // Buffer layer that allows to keep track of falling behind ocurrences (and help recovering from them)
+    // Buffer layer that allows to keep track of falling behind occurrences (and help recovering from them)
     let (buffer_channel_tx, buffer_channel_rx) =
         tokio::sync::mpsc::channel(config.grpc.sources_channel_size);
 
@@ -146,7 +147,10 @@ pub async fn run(config: &str) -> CloudbreakResult<()> {
     );
 
     // The finalize worker hands each slot's cleanup keys here and returns.
-    let cleanup = modules::cleanup::CleanupHandle::new(config.cleanup_interval_slots);
+    let cleanup = modules::cleanup::CleanupHandle::new(
+        config.cleanup_interval_slots,
+        config.cleanup_delay_slots,
+    );
     modules::cleanup::spawn_cleanup_drainer(
         cleanup.clone(),
         Arc::new(db.clone()),
@@ -330,7 +334,8 @@ pub async fn process_update(
         Some(UpdateOneof::Block(block)) => {
             // Confirm slot continuity from the block chain (parent_slot/parent_blockhash). On a
             // confirmed gap this pauses finalization and queues the range for repair.
-            indexer_state
+            let slot = block.slot;
+            let Some(late_gap_slot) = indexer_state
                 .self_healing_state
                 .check_slot_gap(
                     block.slot,
@@ -338,14 +343,28 @@ pub async fn process_update(
                     block.parent_slot,
                     &block.parent_blockhash,
                 )
-                .await;
+                .await
+            else {
+                return;
+            };
 
             modules::save_block::save_block(block, db, config.clone(), indexer_state.clone()).await;
+
+            if late_gap_slot {
+                indexer_state
+                    .self_healing_state
+                    .resume_after_late_block(slot)
+                    .await;
+            }
         }
         Some(UpdateOneof::Slot(slot_update)) => {
             let slot = slot_update.slot;
             let Ok(commitment) = SlotStatus::try_from(slot_update.status) else {
-                tracing::error!("Unknown slot status {} for slot {}", slot_update.status, slot);
+                tracing::error!(
+                    "Unknown slot status {} for slot {}",
+                    slot_update.status,
+                    slot
+                );
                 return;
             };
 

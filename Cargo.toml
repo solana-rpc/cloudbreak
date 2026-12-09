@@ -3,8 +3,7 @@ resolver = "2"
 members = ["crates/*"]
 
 [workspace.package]
-license = "AGPL-3.0-only"
-repository = "https://github.com/solana-rpc/cloudbreak"
+version = "0.2.0-dev"
 authors = [
   "Triton One Limited",
   "Fernando Deluret <38841537+fernandodeluret@users.noreply.github.com>",
@@ -15,120 +14,113 @@ authors = [
   "Daniel Urgell",
   "Mateusz Mroz",
 ]
+repository = "https://github.com/solana-rpc/cloudbreak"
+license = "AGPL-3.0-only"
 
 [workspace.dependencies]
-humantime = "2"
-clap = { version = "4.5.34", features = ["derive"] }
-hex = "0.4.3"
-bytemuck = "1.25"
-env_logger = { version = "0.11.7" }
-tracing = "0.1.41"
-tracing-subscriber = { version = "0.3.19", features = ["fmt", "env-filter"] }
-sea-orm = { version = "1.1.8", features = [
-  "sqlx-postgres",
-  "runtime-tokio-rustls",
-] }
-serde = { version = "1.0.219", features = ["derive"] }
-tokio = { version = "1.44.1", features = ["full"] }
-toml = { version = "0.8.20" }
-yellowstone-grpc-proto = { git = "https://github.com/rpcpool/yellowstone-grpc", tag = "v16.0.0-rc3+solana.4.3.0.beta.2", default-features = false }
-yellowstone-grpc-client = { git = "https://github.com/rpcpool/yellowstone-grpc", tag = "v16.0.0-rc3+solana.4.3.0.beta.2" }
+agave-feature-set = { version = "=4.4.2", features = ["agave-unstable-api"] }
+agave-fs = { version = "=4.4.2", features = ["agave-unstable-api"] }
+agave-precompiles = { version = "=4.4.2", features = ["agave-unstable-api"] }
+agave-reserved-account-keys = { version = "=4.4.2", features = ["agave-unstable-api"] }
 anyhow = "1.0.97"
-thiserror = "2.0.12"
-async-trait = "0.1.88"
-solana-account = "4.5.0"
-solana-pubkey = "4.3.0"
-solana-program = "4.1.0"
-solana-runtime = { version = "=4.3.0-beta.2", features = ["agave-unstable-api"] }
-solana-accounts-db = { version = "=4.3.0-beta.2", features = ["agave-unstable-api"] }
-agave-fs = { version = "=4.3.0-beta.2", features = ["agave-unstable-api"] }
-solana-hash = "4.6.0"
-solana-hard-forks = "3.2.0"
-solana-fee-calculator = "3.3.0"
-solana-rent-collector = "2.3.0"
-solana-epoch-schedule = "3.3.0"
-solana-inflation = "3.2.0"
-solana-stake-interface = "4.4.0"
-solana-serde = "3.0.0"
-solana-rpc-client-api = "=4.3.0-beta.2"
-solana-account-decoder-client-types = { version = "=4.3.0-beta.2", features = ["agave-unstable-api"] }
-solana-account-decoder = { version = "=4.3.0-beta.2", features = ["agave-unstable-api"] }
-solana-vote-interface = { version = "6.1.0", default-features = false, features = ["bincode", "serde"] }
-solana-vote = { version = "=4.3.0-beta.2", features = ["agave-unstable-api"] }
-solana-commitment-config = "3.1.1"
-solana-client = "=4.3.0-beta.2"
-solana-nonce-account = "4.3.0"
-futures = "0.3.31"
-rust_decimal = "1.37.1"
-pin-project = "1.1.10"
-lazy_static = "1.5.0"
-hyper = { version = "1.6.0", features = ["http1", "server"] }
-hyper-util = { version = "0.1", features = ["tokio", "server", "server-auto", "http1"] }
-http-body-util = "0.1.3"
-chrono = "0.4.41"
-prometheus = { version = "0.14.0", features = ["push"] }
-reqwest = "0.12"
-tower = "0.5.2"
+async-std = "1"
+async-stream = "0.3.5"
+base64 = "0.22"
+bincode = "1.3"
+blake3 = "1"
 bs58 = "0.5.1"
-solana-lattice-hash = { version = "=4.3.0-beta.2", features = ["agave-unstable-api"] }
-solana-svm = { version = "=4.3.0-beta.2", features = ["agave-unstable-api"] }
-solana-svm-callback = { version = "=4.3.0-beta.2", features = ["agave-unstable-api"] }
-agave-precompiles = { version = "=4.3.0-beta.2", features = ["agave-unstable-api"] }
-solana-program-runtime = { version = "=4.3.0-beta.2", features = ["agave-unstable-api"] }
-solana-syscalls = { version = "=4.3.0-beta.2", default-features = false, features = ["agave-unstable-api"] }
-solana-builtins = { version = "=4.3.0-beta.2", features = ["agave-unstable-api"] }
-solana-bpf-loader-program = { version = "=4.3.0-beta.2", features = ["agave-unstable-api"] }
-agave-feature-set = { version = "=4.3.0-beta.2", features = ["agave-unstable-api"] }
-agave-reserved-account-keys = { version = "=4.3.0-beta.2", features = ["agave-unstable-api"] }
-solana-compute-budget = { version = "=4.3.0-beta.2", features = ["agave-unstable-api"] }
-solana-compute-budget-instruction = { version = "=4.3.0-beta.2", features = ["agave-unstable-api"] }
-solana-svm-feature-set = "=4.3.0-beta.2"
-solana-svm-transaction = "5.0.0"
-solana-runtime-transaction = { version = "=4.3.0-beta.2", features = ["agave-unstable-api"] }
-solana-fee = { version = "=4.3.0-beta.2", features = ["agave-unstable-api"] }
+bytemuck = "1.25"
+bytes = "1.7"
+chrono = "0.4.41"
+clap = { version = "4.5.34", features = ["derive"] }
+futures = "0.3.31"
+hex = "0.4.3"
+http-body-util = "0.1.3"
+humantime = "2"
+hyper = { version = "1.6.0", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["http1", "server", "server-auto", "tokio"] }
+opentelemetry = { version = "0.33.1", features = ["trace"] }
+opentelemetry-otlp = "0.33.1"
+opentelemetry_sdk = "0.33.1"
+prometheus = { version = "0.14.0", features = ["push"] }
+rand = "0.8"
+reqwest = "0.12"
+rust_decimal = "1.37.1"
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs"] }
+sea-orm = {
+  version = "1.1.8",
+  features = [
+    "runtime-tokio-rustls",
+    "sqlx-postgres",
+  ]
+}
+sea-orm-migration = "1.1.8"
+serde = { version = "1.0.219", features = ["derive"] }
+serde_json = "1.0.143"
+solana-account = "5.0.0"
+solana-account-decoder = { version = "=4.4.2", features = ["agave-unstable-api"] }
+solana-account-decoder-client-types = { version = "=4.4.2", features = ["agave-unstable-api"] }
+solana-accounts-db = { version = "=4.4.2", features = ["agave-unstable-api"] }
+solana-address-lookup-table-interface = { version = "4.0", features = ["bincode", "bytemuck"] }
+solana-builtins = { version = "=4.4.2", features = ["agave-unstable-api"] }
+solana-clock = "4.0.0"
+solana-commitment-config = "3.1.1"
+solana-epoch-schedule = "3.3.0"
+solana-fee = { version = "=4.4.2", features = ["agave-unstable-api"] }
+solana-fee-calculator = "3.3.0"
+solana-hard-forks = "3.2.0"
+solana-hash = "4.6.0"
+solana-inflation = "3.2.0"
+solana-lattice-hash = { version = "=4.4.2", features = ["agave-unstable-api"] }
+solana-loader-v3-interface = { version = "9.0", features = ["serde"] }
+solana-message = "5.0.0"
+solana-nonce-account = "5.0.0"
 solana-packet = "4.3.0"
-solana-transaction = { version = "4.2.0", features = ["blake3", "verify", "serde"] }
-solana-message = "4.5.0"
-solana-address-lookup-table-interface = { version = "3.2", features = ["bincode", "bytemuck"] }
-solana-loader-v3-interface = { version = "7.0", features = ["serde"] }
-solana-sdk-ids = "3.1"
-solana-clock = "3.2.0"
-solana-fee-structure = "4.1"
-solana-rent = "4.4.0"
-solana-transaction-error = "3.4.0"
 solana-precompile-error = "3.0"
-solana-transaction-status-client-types = { version = "=4.3.0-beta.2", features = ["agave-unstable-api"] }
+solana-program = "5.0.0"
+solana-program-runtime = { version = "=4.4.2", features = ["agave-unstable-api"] }
+solana-pubkey = "4.3.0"
+solana-rent = "4.4.0"
+solana-rpc-client-api = "=4.4.2"
+solana-runtime = { version = "=4.4.2", features = ["agave-unstable-api"] }
+solana-runtime-transaction = { version = "=4.4.2", features = ["agave-unstable-api"] }
+solana-sdk-ids = "3.1"
+solana-serde = "3.0.0"
+solana-stake-interface = "5.0.0"
+solana-svm = { version = "=4.4.2", features = ["agave-unstable-api"] }
+solana-svm-callback = { version = "=4.4.2", features = ["agave-unstable-api"] }
+solana-svm-transaction = "6.0.0"
+solana-syscalls = { version = "=4.4.2", default-features = false, features = ["agave-unstable-api"] }
+solana-transaction = { version = "5.0.0", features = ["blake3", "serde", "verify"] }
+solana-transaction-error = "4.0.0"
+solana-transaction-status-client-types = { version = "=4.4.2", features = ["agave-unstable-api"] }
+solana-vote = { version = "=4.4.2", features = ["agave-unstable-api"] }
+solana-vote-interface = { version = "7.0.0", default-features = false, features = ["bincode", "serde"] }
 spl-token-2022 = "11.0.0"
 spl-token-2022-interface = "3.1.0"
 spl-token-interface = "3.0.0"
-bincode = "1.3"
-blake3 = "1"
-tracing-opentelemetry = "0.32.0"
-opentelemetry = { version = "0.31.0", features = ["trace"] }
-opentelemetry-otlp = "0.31.0"
-opentelemetry_sdk = "0.31.0"
-serde_json = "1.0.143"
-rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs"] }
-async-stream = "0.3.5"
-tokio-stream = "0.1.17"
-bytes = "1.7"
-base64 = "0.22"
-serde_yaml = "0.9"
-urlencoding = "2.1.3"
-zstd = "0.13"
 tar = "0.4"
+thiserror = "2.0.12"
 tikv-jemallocator = "0.6.1"
-num-traits = "0.2.19"
-rand = "0.8"
-async-std = "1"
-jsonrpsee = "0.26.0"
-jsonrpsee-types = "0.26.0"
-sea-orm-migration = "1.1.8"
-tempfile = "3"
+tokio = { version = "1.44.1", features = ["full"] }
+toml = { version = "0.8.20" }
+tracing = "0.1.41"
+tracing-opentelemetry = "0.34.0"
+tracing-subscriber = { version = "0.3.19", features = ["env-filter", "fmt"] }
+urlencoding = "2.1.3"
+yellowstone-grpc-client = { git = "https://github.com/rpcpool/yellowstone-grpc", tag = "v17.0.3+solana.4.4.2" }
+yellowstone-grpc-proto = { git = "https://github.com/rpcpool/yellowstone-grpc", tag = "v17.0.3+solana.4.4.2", default-features = false }
+zstd = "0.13"
 
 cloudbreak-api = { path = "crates/api" }
-cloudbreak-snapshot = { path = "crates/snapshot" }
-cloudbreak-index = { path = "crates/index" }
 cloudbreak-core = { path = "crates/core" }
 cloudbreak-entity = { path = "crates/entity" }
+cloudbreak-index = { path = "crates/index" }
 cloudbreak-query-tracker = { path = "crates/query-tracker" }
+cloudbreak-snapshot = { path = "crates/snapshot" }
+
+[workspace.lints.clippy]
+dbg_macro = "deny"
+print_stderr = "deny"
+print_stdout = "deny"
+todo = "deny"

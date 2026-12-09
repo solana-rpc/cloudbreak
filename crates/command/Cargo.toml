@@ -1,6 +1,7 @@
 [package]
 name = "cloudbreak"
-version = "0.1.0"
+version.workspace = true
+publish = false
 edition = "2024"
 license.workspace = true
 repository.workspace = true
@@ -16,32 +17,33 @@ authors = [
 ]
 
 [dependencies]
-cloudbreak-core = { workspace = true }
-cloudbreak-api = { workspace = true }
-cloudbreak-index = { workspace = true }
-cloudbreak-snapshot = { workspace = true }
-cloudbreak-query-tracker = { workspace = true }
-clap = { workspace = true }
-env_logger = { workspace = true }
-tokio = { workspace = true }
-tracing = { workspace = true }
-tracing-subscriber = { workspace = true }
-anyhow = { workspace = true }
-solana-lattice-hash = { workspace = true }
-solana-accounts-db = { workspace = true }
 agave-fs = { workspace = true }
-solana-pubkey = { workspace = true }
+anyhow = { workspace = true }
 blake3 = { workspace = true }
+clap = { workspace = true }
+cloudbreak-api = { workspace = true }
+cloudbreak-core = { workspace = true }
+cloudbreak-index = { workspace = true }
+cloudbreak-query-tracker = { workspace = true }
+cloudbreak-snapshot = { workspace = true }
 hex = { workspace = true }
-opentelemetry-otlp = { workspace = true, features = ["grpc-tonic"] }
-tracing-opentelemetry = { workspace = true }
-opentelemetry_sdk = { workspace = true, features = ["trace", "rt-tokio"] }
 opentelemetry = { workspace = true, features = ["trace"] }
-serde = { workspace = true }
-toml = { workspace = true }
-zstd = { workspace = true }
-tar = { workspace = true }
+opentelemetry-otlp = { workspace = true, features = ["grpc-tonic"] }
+opentelemetry_sdk = { workspace = true, features = ["rt-tokio", "trace"] }
 sea-orm = { workspace = true }
+serde = { workspace = true }
+solana-accounts-db = { workspace = true }
+solana-pubkey = { workspace = true }
+tar = { workspace = true }
+tokio = { workspace = true }
+toml = { workspace = true }
+tracing = { workspace = true }
+tracing-opentelemetry = { workspace = true }
+tracing-subscriber = { workspace = true }
+zstd = { workspace = true }
 
 # jemalloc for better memory management
 tikv-jemallocator = { workspace = true }
+
+[lints]
+workspace = true

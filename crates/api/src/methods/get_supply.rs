@@ -33,10 +33,10 @@ pub async fn get_supply(
 
     // Gate on node health. During a gap fill the finalized slot freezes, so the
     // staleness bound below can never fire on its own.
-    if let Some(data) = state.slot_syncronizer_data.as_ref() {
-        if !data.read().unwrap().is_healthy() {
-            return Err(state.node_unhealthy());
-        }
+    if let Some(data) = state.slot_syncronizer_data.as_ref()
+        && !data.read().unwrap().is_healthy()
+    {
+        return Err(state.node_unhealthy());
     }
 
     let finalized_slot = match state

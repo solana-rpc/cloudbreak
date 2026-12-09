@@ -11,19 +11,20 @@ use crate::error::RpcError;
 use crate::http::CloudbreakRpcState;
 use crate::metrics;
 use crate::metrics::GpaMetricsData;
-use crate::modules::cache::{GpaProcessor, KeyedRpcAccount, MaybeJsonAccount};
+use crate::modules::big_mint_scans::BigMintScan;
+use crate::modules::cache::{FedAccounts, GpaProcessor, KeyedRpcAccount, MaybeJsonAccount};
 use crate::modules::mint_resolver::MintResolver;
 use crate::utils::encoding::check_account_data_len_for_encoding;
 use crate::utils::row_account::RowAccount;
 use crate::utils::sql_filters::SqlFilters;
 use async_stream::try_stream;
 use cloudbreak_core::modules::rpc_filter_type::{
-    RpcProgramAccountsConfig, account_matches_value_cmps, has_value_cmp,
+    RpcFilterType, RpcProgramAccountsConfig, account_matches_value_cmps, has_value_cmp,
 };
 use futures::{Stream, StreamExt};
 use rust_decimal::prelude::ToPrimitive;
-use sea_orm::sqlx::Row;
 use sea_orm::sqlx::postgres::PgRow;
+use sea_orm::sqlx::{PgConnection, Postgres, Row, pool::PoolConnection};
 use solana_account_decoder::parse_account_data::AccountAdditionalDataV3;
 use solana_account_decoder::{UiAccountEncoding, UiDataSliceConfig, encode_ui_account};
 use solana_commitment_config::CommitmentLevel;
@@ -87,21 +88,41 @@ pub async fn get_program_accounts(
         .unwrap_or(CommitmentLevel::Finalized);
 
     let (latest_slot, block_time) = state.latest_slot_and_block_time(commitment).await?;
-    mint_resolver.set_slot(latest_slot, block_time);
 
     if let Some(min_context_slot) = config.account_config.min_context_slot
         && latest_slot < min_context_slot
     {
-        return Err(RpcError::MinContextSlotNotReached { context_slot: latest_slot });
+        return Err(RpcError::MinContextSlotNotReached {
+            context_slot: latest_slot,
+        });
     }
 
-    let context_slot = config
-        .with_context
-        .unwrap_or(false)
-        .then_some(latest_slot);
+    let context_slot = config.with_context.unwrap_or(false).then_some(latest_slot);
 
     let sql_filters = SqlFilters::build(&program, config.filters.as_deref().unwrap_or(&[]), label)?;
     let metrics_data = GpaMetricsData::new(sql_filters.label.clone());
+
+    // A query the gRPC feed keeps current is answered from memory, without Postgres.
+    if let Some((slot, accounts)) = state.gpa_processor.fed_query(program, &config, latest_slot) {
+        mint_resolver.set_slot(latest_slot, block_time);
+        return Ok(GpaStreamingResponse {
+            context_slot: context_slot.map(|_| slot),
+            accounts_stream: fed_accounts_stream(accounts, state.gpa_stream_batch_size),
+            metrics_data: Some(metrics_data),
+            gpa_processor: GpaProcessor::Standard,
+            program,
+            encoding,
+        });
+    }
+
+    // Acquire before the bound is read: no await then falls between the bound and the query.
+    let mut db =
+        GpaDbConnection::acquire(state, &program, config.filters.as_deref().unwrap_or(&[])).await?;
+    let (latest_slot, block_time) = state
+        .latest_slot_and_block_time_on(commitment, db.connection())
+        .await?;
+    mint_resolver.set_slot(latest_slot, block_time);
+    let context_slot = context_slot.map(|_| latest_slot);
 
     let mut request_processor = state
         .gpa_processor
@@ -117,6 +138,7 @@ pub async fn get_program_accounts(
             sql_filters,
             metrics_data: metrics_data.clone(),
         },
+        db,
         &mut request_processor,
     );
 
@@ -148,14 +170,54 @@ pub struct GpaDbQueryInput {
     pub metrics_data: GpaMetricsData,
 }
 
+/// The connection a gPA query runs on: a pooled one, or the transaction of a big mint scan.
+enum GpaDbConnection {
+    Pool(PoolConnection<Postgres>),
+    BigMintScan(BigMintScan),
+}
+
+impl GpaDbConnection {
+    /// Waits for a big mint scan permit and opens its transaction, or acquires a pooled
+    /// connection, under the API query timeout.
+    async fn acquire(
+        state: &CloudbreakRpcState,
+        program: &Pubkey,
+        filters: &[RpcFilterType],
+    ) -> Result<Self, RpcError> {
+        let pool = state.database.get_postgres_connection_pool();
+        let acquire = async {
+            match state.big_mint_scans.begin(pool, program, filters).await? {
+                Some(big_mint_scan) => Ok(Self::BigMintScan(big_mint_scan)),
+                None => pool.acquire().await.map(Self::Pool),
+            }
+        };
+        timeout(state.queries_timeout, acquire)
+            .await
+            .map_err(|_elapsed| {
+                tracing::error!("gPA connection acquire timed out");
+                RpcError::InternalError
+            })?
+            .map_err(|e| {
+                tracing::error!("Database query error: {}", e);
+                RpcError::InternalError
+            })
+    }
+
+    fn connection(&mut self) -> &mut PgConnection {
+        match self {
+            Self::Pool(conn) => conn,
+            Self::BigMintScan(big_mint_scan) => big_mint_scan.connection(),
+        }
+    }
+}
+
 fn gpa_db_query(
     input: GpaDbQueryInput,
+    mut db: GpaDbConnection,
     gpa_processor: &mut GpaProcessor,
 ) -> UnboundedReceiver<Result<Vec<PgRow>, RpcError>> {
     // `load_sql` mutates the caller-owned processor
     let gpa_sql = gpa_processor.load_sql(&input);
-
-    let pool = input.state.database.get_postgres_connection_pool().clone();
 
     let queries_timeout = input.state.queries_timeout;
     // `None` sends every row as one batch, so DB failures surface before the response starts.
@@ -182,7 +244,8 @@ fn gpa_db_query(
             );
             let mut first_loop_iteration = true;
 
-            let mut rows = gpa_sql.query().fetch(&pool);
+            // `db` must live until the last row: a big mint scan returns its permit on drop.
+            let mut rows = gpa_sql.query().fetch(db.connection());
             let mut batch: Vec<PgRow> = Vec::with_capacity(gpa_stream_batch_size.unwrap_or(0));
 
             loop {
@@ -284,6 +347,25 @@ fn gpa_db_query(
     tokio::task::spawn_blocking(move || runtime.block_on(fetch));
 
     rx
+}
+
+/// Streams the cached bytes of a fed query in the batch size of the Postgres path.
+fn fed_accounts_stream(
+    accounts: FedAccounts,
+    batch_size: Option<NonZeroUsize>,
+) -> EncodedAccountBatchStream {
+    let batch_size = batch_size.map_or(accounts.len().max(1), NonZeroUsize::get);
+    let batches = (0..accounts.len()).step_by(batch_size).map(move |start| {
+        let end = (start + batch_size).min(accounts.len());
+        Ok(accounts[start..end]
+            .iter()
+            .map(|(pubkey, bytes)| MaybeJsonAccount::Cached {
+                pubkey: *pubkey,
+                bytes: bytes.clone(),
+            })
+            .collect())
+    });
+    Box::pin(futures::stream::iter(batches))
 }
 
 pub struct GpaEncodingInput {

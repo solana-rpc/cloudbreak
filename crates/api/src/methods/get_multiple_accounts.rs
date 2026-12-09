@@ -14,9 +14,9 @@ use solana_rpc_client_api::response::Response as RpcResponse;
 use crate::error::RpcError;
 use crate::http::CloudbreakRpcState;
 use crate::methods::processed;
+use crate::methods::version::response_context;
 use crate::metrics;
 use crate::utils::encoding::check_account_data_len_for_encoding;
-use crate::methods::version::response_context;
 use cloudbreak_core::utils::token::{MintState, is_token_program};
 
 #[tracing::instrument(name = "gma_rpc", skip_all, fields(num_pubkeys = pubkeys.len()))]
@@ -45,14 +45,24 @@ pub async fn get_multiple_accounts(
         })
         .collect::<Result<Vec<_>, _>>()?;
 
+    let mut conn: processed::Conn = None;
+    // Acquire before the bound is read: no await then falls between the bound and the query.
+    // An empty list reads no rows, so it takes no connection.
+    if !parsed_pubkeys.is_empty() {
+        processed::connection(state, &mut conn).await?;
+    }
     let read = processed::read(state, config.commitment, "getMultipleAccounts")?;
 
-    let (latest_slot, block_time) = read.slot_and_block_time(state).await?;
+    let (latest_slot, block_time) = read
+        .slot_and_block_time(state, (!parsed_pubkeys.is_empty()).then_some(&mut conn))
+        .await?;
 
     if let Some(min_context_slot) = config.min_context_slot
         && latest_slot < min_context_slot
     {
-        return Err(RpcError::MinContextSlotNotReached { context_slot: latest_slot });
+        return Err(RpcError::MinContextSlotNotReached {
+            context_slot: latest_slot,
+        });
     }
 
     // Short-circuit for an empty input list, return `value: []` without touching the DB.
@@ -77,6 +87,7 @@ pub async fn get_multiple_accounts(
     // (or its latest version is closed).
     let accounts = processed::read_accounts(
         state,
+        &mut conn,
         &read,
         &parsed_pubkeys,
         sql_template,

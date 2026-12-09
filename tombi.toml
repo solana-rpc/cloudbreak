@@ -1,0 +1,4 @@
+# TOML formatter and linter config for `tombi` (CI and `just ci`).
+# Only Cargo manifests: example configs keep their hand-made layout for operators.
+[files]
+include = ["Cargo.toml", "crates/*/Cargo.toml"]

@@ -1,5 +1,8 @@
 # Cloudbreak
 
+[![CI](https://github.com/solana-rpc/cloudbreak/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/solana-rpc/cloudbreak/actions/workflows/ci.yml)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/solana-rpc/cloudbreak/badge)](https://scorecard.dev/viewer/?uri=github.com/solana-rpc/cloudbreak)
+
 Cloudbreak is a Postgres-backed Solana RPC implementation focused on serving `getProgramAccounts`-style endpoints. It maintains a filtered segment of Solana account state by program owner, sourced from Yellowstone gRPC streams and optional full/incremental snapshots.
 
 ## Supported RPC Methods
@@ -39,7 +42,7 @@ Support for paginated responses to queries is planned, enabling clients to effic
 
 ## Architecture Overview
 
-```
+```text
                                 ┌────────────────┐
                                 │  Solana Node   │
                                 │  (Yellowstone  │
@@ -265,6 +268,7 @@ For local development you have two options:
    - Config mounted from `./tracker-config.yml`.
 
    This is what the example configs point at out of the box and requires no extra setup.
+
 2. **Point the indexer at any tracker endpoint you already have access to.** Simply set `[snapshot.tracker_endpoint].endpoint` in `cloudbreak.index.toml` (and `[tracker_endpoint].endpoint` in `cloudbreak.snapshot.toml` if you use the standalone snapshot subcommand) to the URL of an existing `solcluster tracker` instance, and remove or ignore the `solana-tracker` Compose service.
 
 ### `tracker-config.yml`
@@ -329,6 +333,7 @@ If you want to run a tracker outside Compose, point `endpoint` at it.
 | `finalize-slot-buffer-size`  | `usize` | `1000`  | Buffer size for queuing finalize-slot events.                                                                         |
 | `accounts-owner-map-enabled` | `bool`  | `false` | Enables in-memory account-to-owner map for closed-account handling and owner-change tracking. Increases memory usage. |
 | `cleanup-interval-slots`     | `u64`   | `1`     | Finalized slots between cleanup drains. `1` drains every slot. Higher values coalesce repeat touches of an account into one delete, at the cost of extra account versions every latest-version read scans past. |
+| `cleanup-delay-slots`        | `u64`   | `1`     | Newest finalized slots that no cleanup drain takes. With interval `N` and delay `D`, a drain waits for `N + D` queued slots and deletes the oldest `N`. The `largest_accounts` prune runs `D` slots behind the finalized slot. See [Slot bound and cleanup window](#slot-bound-and-cleanup-window). |
 
 #### `[supply]` (optional)
 
@@ -479,7 +484,7 @@ The first batch is fetched, encoded, and serialized before the response status l
 
 - `{ "mint" }` reads the mint first. Its token program becomes the program. A missing or closed mint returns `Invalid param: could not find mint`, and a mint that does not unpack returns `Invalid param: Token mint could not be unpacked`. `{ "programId" }` must be a token program.
 - The response always has a context.
-- For a token program, the SQL uses the token indexes: `memcmp(32)` becomes `token_owner`, `memcmp(0)` becomes `token_mint`, and `memcmp(72, [1,0,0,0])` is written as the delegate index predicate. An owner and a mint filter together use the `(token_owner, token_mint)` index on `snapshot_accounts`. `tokenAccountState` matches Agave's `Account::valid_account_data`: initialized, 165 bytes, or longer with account type 2 and not a 355-byte multisig.
+- For a token program, the SQL uses the token indexes: `memcmp(32)` becomes `token_owner`, `memcmp(0)` becomes `token_mint`, and `memcmp(72, [1,0,0,0])` is written as the delegate index predicate. An owner and a mint filter together use the `(token_owner, token_mint)` index on `snapshot_accounts`. A `memcmp(32)` of 1 to 31 bytes is an owner prefix. It becomes the range `token_owner >= prefix AND token_owner < prefix + 1`, so it reads its slice of an owner index and not every holder of the mint. A mint query with an owner prefix runs as an unnamed statement, so Postgres plans it with the bound values on every run. `tokenAccountState` matches Agave's `Account::valid_account_data`: initialized, 165 bytes, or longer with account type 2 and not a 355-byte multisig.
 - A token-program `getProgramAccounts` must filter on owner, mint or delegate (`memcmp` of 32 bytes at 32, 0 or 76). Otherwise it returns `Invalid params`. Agave accepts it as a full scan.
 - With `jsonParsed`, each account is encoded with its own mint, as in Agave. Each batch of fresh rows looks up its distinct mints in one query by pubkey. A token account whose mint is missing or does not unpack has no decimals, does not parse, and is left out, as in Agave. This applies to `getProgramAccounts` on a token program too.
 
@@ -497,6 +502,8 @@ Optional in-memory cache for `getProgramAccounts` responses. Omitting this secti
 | `min-bytes-per-query`    | `usize`  | **required** | Minimum serialized size of a query for it to be cached at all. Smaller queries are skipped so they don't dilute room available for heavier ones.                                                                                                                             |
 | `max-bytes-query-cleanup`| `usize`  | (unset)      | Optional upper bound on the size of a query that is eligible for eviction. Queries **larger** than this are pinned: they are normally skipped by cleanup and stay cached (until replaced by a newer version of the same query). The pin is *soft* — see `max-pinned-bytes-ratio`. Omit to make every cached query evictable. Note: when the oldest slots are mostly pinned (and under the pinned cap), a new insert may fail to free enough room and be skipped. |
 | `max-pinned-bytes-ratio` | `f64`    | (unset)      | Cap on how much space pinned queries may collectively occupy, expressed as a fraction of `max-total-bytes` (e.g. `0.5` = at most half the cache). When pinned usage exceeds `max-total-bytes × ratio`, the **oldest** pinned queries are evicted via the normal cleanup process until usage drops back under the cap — so the pin set can never grow unbounded. **Required** when `max-bytes-query-cleanup` is set (config load fails otherwise); ignored when it is unset (nothing is pinned). Must be in the range `(0.0, 1.0]`. |
+| `grpc-feed-enabled`      | `bool`   | `false`      | Keeps the cached queries of `grpc-feed-owners` current from the `[grpc]` feed, so a request for them needs no Postgres. Requires `[grpc]` and `[slot-syncronizer]`. See [GPA cache gRPC feed](#gpa-cache-grpc-feed). |
+| `grpc-feed-owners`       | `[pubkey]` | `[]`       | The programs the gRPC feed follows. Required when `grpc-feed-enabled` is true. Token programs are rejected. |
 
 The cache is keyed by `(program, sorted filters, encoding, data_slice, commitment)` and holds the **pre-serialized JSON bytes** of each account, ref-counted via `bytes::Bytes`. Concretely:
 
@@ -571,6 +578,35 @@ Keeps the mint data `jsonParsed` needs in memory. See [Mint Cache](#mint-cache).
 | Field            | Type    | Default       | Description                                                                                   |
 | ---------------- | ------- | ------------- | --------------------------------------------------------------------------------------------- |
 | `enabled`        | `bool`  | `false`       | Enable the mint cache.                                                                        |
+
+#### `[big-mint-scans]` (optional)
+
+Limits how many full scans of the listed mints run at once. A full scan reads every holder of the mint through `shared_buffers`. Many of them at once slow every other query on the node.
+
+A request is a full scan when it is a `getProgramAccounts` on a token program (or a `getTokenAccountsByMint`) with `memcmp(0, mint)` on a listed mint, no owner filter (`memcmp(32)` of 1 to 32 bytes) and no 32-byte delegate filter (`memcmp(76)`). It waits while `max-concurrent` full scans run, and only then takes a database connection. The wait counts inside `api-queries-timeout`. Then it runs in a transaction with the planner settings below. A request the `[gpa-cache]` serves waits too, because the cache SQL reads the same rows.
+
+The transaction only scopes the planner settings. The API sets them with `set_config(name, value, true)`, which is the same as `SET LOCAL`, so they last until the transaction ends. The API takes one connection for the transaction, applies the settings, and runs the scan on that same connection. The scan only reads, so the API never commits. When the scan ends, fails or times out, the API drops the transaction, and sqlx sends a `ROLLBACK` when the connection returns to the pool. Postgres then reverts the settings, so no other request on that pooled connection runs with them.
+
+The gauges `cloudbreak_api_inflight_requests{method="big_mint_scan_waiting"}` and `{method="big_mint_scan_running"}` show the queue.
+
+| Field                  | Type            | Default | Description                                                                                                      |
+| ---------------------- | --------------- | ------- | ---------------------------------------------------------------------------------------------------------------- |
+| `enabled`              | `bool`          | `false` | Enable the limit.                                                                                                |
+| `mints`                | `Array<String>` | `[]`    | The big mints, as base58 pubkeys.                                                                                |
+| `max-concurrent`       | `usize`         | `2`     | Full scans that run at once. `0` counts as `1`.                                                                  |
+| `max-parallel-workers` | `u32`           | (unset) | `max_parallel_workers_per_gather` for a full scan. Unset keeps the server setting.                               |
+| `bitmap-scan`          | `bool`          | `false` | Sets `enable_indexscan = off` for a full scan, so the planner reads the heap in block order with a bitmap scan. |
+
+Example:
+
+```toml
+[big-mint-scans]
+enabled = true
+mints = ["EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB"]
+max-concurrent = 2
+max-parallel-workers = 0
+bitmap-scan = true
+```
 
 #### `[processed-accounts]` (optional)
 
@@ -865,6 +901,18 @@ The map also speeds up the finalize-slot cleanup. The `accounts` and `snapshot_a
 
 The API server's `[slot-syncronizer]` section keeps the latest slots in memory from Postgres `LISTEN`/`NOTIFY` on `cloudbreak_slots`. Enabled by default. Disable with `enabled = false` if not needed.
 
+#### Slot bound and cleanup window
+
+A request reads the latest account version at or below a slot bound. It takes the bound from the slot syncronizer's memory. The Postgres snapshot of its query starts later, when the query runs. The indexer cleanup deletes an older account version once a newer version is finalized. If the cleanup deletes the version at the bound before the query snapshot starts, the query finds no row, and the API returns null or an incomplete answer for a live account. Accounts that change in every slot hit this first.
+
+Each method that reads accounts at a bound acquires its Postgres connection first. It then reads the bound and sends the query on that connection, with no wait between them. A wait for a pool connection therefore no longer widens the window. Three things still can:
+
+- The slot syncronizer lag. The bound in memory trails the slot row that the indexer wrote in Postgres. `cloudbreak_api_slot_notify_delay_us` shows this lag.
+- A second query in the same request, for example the mint lookup of a `jsonParsed` read, runs a few milliseconds after the first one.
+- Reads that do not acquire first: a processed read answered from the blocks takes its anchor before a key that the blocks do not hold goes to Postgres, `simulateTransaction` runs several queries one after another, and `getVoteAccounts` reads its bound before it waits for a connection.
+
+`cleanup-delay-slots` in the indexer covers these. The newest finalized slots stay out of every cleanup drain, so a read whose bound lags by up to that many slots still finds its version. The default of `1` fits an API close to Postgres. An API farther from Postgres, or under heavy load, needs a larger delay. A larger delay keeps more old account versions, so latest-version reads scan past more rows. Choose the value for each deployment from `cloudbreak_api_slot_notify_delay_us` and `cloudbreak_api_db_acquire_us` under peak load.
+
 ### Query Tracker Integration
 
 The API can operate with or without the query tracker. To disable it, remove the `[query-tracker-client]` section from the API config. Without it, no query patterns are tracked and automatic index creation is unavailable.
@@ -873,11 +921,24 @@ The API can operate with or without the query tracker. To disable it, remove the
 
 Set `[gpa-cache]` in the API config to enable an in-memory cache for `getProgramAccounts` responses. The cache stores pre-serialized JSON bytes (ref-counted, zero-copy on hits) and changes the SQL to skip re-sending the body of already-cached accounts. See [`[gpa-cache]` (optional)](#gpa-cache-optional) for the config keys and a benefits breakdown. Omit the section to disable.
 
+### GPA Cache gRPC Feed
+
+With `grpc-feed-enabled = true`, the API keeps the cached gPA queries of each program in `grpc-feed-owners` current from its `[grpc]` feed:
+
+- The feed buffers, per processed block, the writes by the fed owners and the pubkeys of every other write (a close, or an account now owned by another program).
+- Before the slot syncronizer publishes a confirmed slot, it applies the confirmed chain to every fed query with `confirmed` or `processed` commitment. Before it publishes a finalized slot, it does the same for the `finalized` queries.
+- An update re-encodes the changed accounts, adds the accounts that now match the filters and removes the accounts that no longer match, were closed or moved. The query then holds the published slot.
+- A gPA for a fed query at that slot is answered from memory. Postgres is not touched.
+- The first request for a query shape still goes to Postgres, and the cache stores it as usual. The next slot catches it up from the last 512 confirmed blocks. `min-bytes-per-query` still decides what is cached.
+- A missing block in the feed resets it: the fed queries go back to Postgres until a refresh. When the indexer reports healthy again after a gap, the fed queries are dropped.
+
+Metrics: `cloudbreak_gpa_cache_feed_update_duration_us` (per published slot, the time the slot waits for the update), `cloudbreak_gpa_cache_feed_requests_total{result}`, `cloudbreak_gpa_cache_feed_query_updates_total`, `cloudbreak_gpa_cache_feed_resets_total` and `cloudbreak_gpa_cache_feed_blocks`. `/debug/modules/gpa_cache` shows `fed` and `commitment` per query, and the feed cursors under `feed`.
+
 ### Mint Cache
 
 `jsonParsed` token responses need each account's mint decimals and the mint's interest-bearing and scaled-UI configs. The mint cache keeps that data in memory. `getTokenAccountsByOwner`, `getTokenAccountsByDelegate`, `getTokenAccountsByMint` and token-program `getProgramAccounts` then read it without a Postgres lookup. Enable `[mint-cache]` on the indexer and on the API.
 
-**Indexer**
+#### Indexer
 
 - The indexer keeps every mint in memory, immutable ones included (without them, every mint or burn of one would look like a new mint and rewrite its row). While the startup snapshot loads, each snapshot mint and close goes into the in-memory copy, and every 50,000 changed keys are written to `mints` in the background. Confirmed blocks that arrive meanwhile go into the same copy. Per mint, the higher slot wins, so files and blocks can arrive in any order.
 - A close can arrive before the mint it closes (in a snapshot file or block read earlier). Until the bootstrap ends, such a close waits in `closed_pending` and is applied at the end.
@@ -891,7 +952,7 @@ One row per mint: `pubkey`, `slot` (the slot of the last change), `decimals`, `m
 
 A Tokenkeg mint, or a Token-2022 mint without `MintCloseAuthority`, `InterestBearingConfig` and `ScaledUiAmount`, is immutable: nothing `jsonParsed` reads can change. The cache keeps only its decimals, with no slot. Every other mint is mutable and keeps the slot of its last change.
 
-**Tombstones**
+#### Tombstones
 
 A close is stored as a row with `closed = true` and the close slot. The row is never deleted, for four reasons:
 
@@ -902,7 +963,7 @@ A close is stored as a row with `closed = true` and the close slot. The row is n
 
 Tombstones are not pruned. If pruning is added later, the API must know the pruning horizon and do a full reload when its `applied_through` is below it.
 
-**API**
+#### API
 
 - The `[grpc]` feed buffers the mint changes of every processed block, by slot and blockhash.
 - On each confirmed `slots` notification, the slot syncronizer first applies the buffered changes of that block and its unapplied ancestors, then publishes the slot. The cache is current through every slot a request can pick.
@@ -910,7 +971,7 @@ Tombstones are not pruned. If pruning is added later, the API must know the prun
 - At startup, the background task waits until `last_db_slot` is set (the indexer bootstrap wrote the table), reads it, and only then loads the whole table in pages of 100,000 rows (each page one short query, so `api-queries-timeout` applies). The loaded rows hold at least every change through that slot, and the buffer holds the blocks after it. Until the load ends, every lookup reads Postgres.
 - When the indexer turns healthy again after a gap repair, the API reloads the rows changed since it turned unhealthy, in the same background task, once `last_db_slot` covers the confirmed slot.
 
-**Lookups**
+#### Lookups
 
 Each request picks its slot once and uses it for its accounts and its mints.
 
@@ -990,17 +1051,26 @@ All metrics are emitted in the Prometheus text exposition format on each service
 | `cloudbreak_api_requests_by_subscription_id`         | Counter           | `subscription_id_key`  | Per-client request counter, attributed via the HTTP header configured by `[metrics].subscription-id-key` (default `x-subscription-id`). Only the four heavy methods report here: `getProgramAccounts`, `getTokenAccountsByMint`, `getTokenAccountsByOwner`, `getTokenAccountsByDelegate` — the point-lookup methods (`getAccountInfo`, `getBalance`, …) are not counted. Requests with the header absent fold into `unknown-subscription-id`. Batch requests count once per batch entry. |
 | `cloudbreak_api_data_fetched_by_subscription_id`     | Counter           | `subscription_id_key`  | Per-client cumulative response size in bytes (JSON-encoded payload). Same method scope as `cloudbreak_api_requests_by_subscription_id`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `cloudbreak_api_duration_us_by_subscription_id`      | Counter           | `subscription_id_key`  | Per-client cumulative request handling time in **microseconds** — divide by 1000 for milliseconds. Measures handler entry through the last encoded JSON chunk (the same duration the `json_encoding` span reports as `total_wall_time`), excluding HTTP body transport. Same method scope as `cloudbreak_api_requests_by_subscription_id`, so dividing the two yields a mean latency over those methods only. |
-| `cloudbreak_api_inflight_requests`                   | Gauge             | `method`               | Currently in-flight requests per stage. Emitted values: `http_connection` (live TCP connections), `http` (active HTTP requests), `gpa`, `gtabo`, `gtabd`, `gai`, `gma`, `getBalance`, `getTokenAccountBalance`. The special label `max` is set once at startup to `[server].max-connections`; plot against the live gauges to visualize saturation.                                                                                                                                                                                                                                                                                                                                                                                    |
+| `cloudbreak_api_inflight_requests`                   | Gauge             | `method`               | Currently in-flight requests per stage. Emitted values: `http_connection` (live TCP connections), `http` (active HTTP requests), `gpa`, `gtabo`, `gtabd`, `gai`, `gma`, `getBalance`, `getTokenAccountBalance`, and with `[big-mint-scans]` `big_mint_scan_waiting` and `big_mint_scan_running`. The special label `max` is set once at startup to `[server].max-connections`; plot against the live gauges to visualize saturation.                                                                                                                                                                                                                                                                                                                                                                                    |
 | `cloudbreak_api_batch_requests_total`                | Counter           | `batch_size`           | Counter incremented once per batch JSON-RPC request, bucketed by batch size: `1-5`, `6-10`, `11-20`, `21-50`, `51-100`, `100+`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `cloudbreak_api_cache_hit_percent`                   | Histogram         | `method`, `bytes`      | Per-request GPA cache hit percentage (0-100), bucketed for both ends so fully-cached (`100`) and fully-fresh (`0`) requests stand out. `method` matches the `getProgramAccounts`/token-account `method` labels used by `cloudbreak_api_request_duration_ms` and `bytes` is the same response-size bucket. Reports `0` when the cache is inactive or the response has no accounts. |
 | `cloudbreak_api_response_bytes_total`                | Counter           | `method`, `kind`       | Response bytes served. `kind` ∈ {`total` (all response bytes), `cached` (subset served from the GPA cache; `0` on paths that don't use the cache)}. Effective cache utilization is `kind="cached" / kind="total"` in Grafana. `method` matches the GPA/token-account `method` labels. |
 | `cloudbreak_api_db_pool_connections`                 | Gauge             | `origin`               | SQLx database connection-pool state, sampled at scrape time. `origin` ∈ {`max` (configured `[database].max-connections`), `idle` (connections idle and immediately available), `total` (established connections, i.e. idle + in-use)}. In-use is `total - idle`; headroom before queries start waiting is `max - (total - idle)`, both computable in Grafana. |
+| `cloudbreak_api_db_acquire_us`                       | Histogram         | `pool`                 | Microseconds to acquire a pool connection for a read at a slot bound. `pool` is the pool state at the start: `idle` (a connection was free) or `empty` (the request waited for a release). Does not cover the `getProgramAccounts` Postgres path. |
+| `cloudbreak_api_slot_notify_delay_us`                | Histogram         | `commitment`           | Microseconds from the indexer writing a `slots` row to the slot syncronizer applying it. |
 | `cloudbreak_gpa_cache_size_bytes`                    | IntGauge          | —                      | Current size of the GPA cache in bytes. Pair with `cloudbreak_gpa_cache_max_bytes` to compute utilization (`size / max`). |
 | `cloudbreak_gpa_cache_max_bytes`                     | IntGauge          | —                      | Configured maximum size of the GPA cache in bytes (`[gpa-cache].max-total-bytes`). |
 | `cloudbreak_gpa_cache_evictions_total`               | Counter           | `used`                 | GPA cache entries evicted by cleanup to make room for a different query. `used` ∈ {`used`, `unused`} indicating whether the evicted entry had ever served a cache hit. A high rate of `unused` evictions indicates cache churn (e.g. `min-bytes-per-query` set too low). |
 | `cloudbreak_gpa_cache_evicted_bytes_total`           | Counter           | `used`                 | Total bytes evicted from the GPA cache by cleanup, with the same `used` labelling as `cloudbreak_gpa_cache_evictions_total`. |
 | `cloudbreak_gpa_cache_skipped_total`                 | Counter           | `method`, `bytes`, `reason` | Responses large enough to cache (`min-bytes-per-query`) that were not cached. `method` is the request label (`gpa`, `gpa_mint`, `gpa_delegate`, `gpa_token`, `gtabo`, `gtabd`, `gtabm`), `bytes` the response-size bucket. `reason` is `mutable_mint` (a `jsonParsed` token account uses a mint with close authority, interest-bearing or scaled-UI config, or a missing mint) or `dropped_account` (a `jsonParsed` token account did not parse and was left out). |
+| `cloudbreak_gpa_cache_feed_update_duration_us`      | Histogram         | `commitment`           | Time, in microseconds, to bring the gRPC-fed gPA queries to one published slot. The slot syncronizer publishes the slot only after it. |
+| `cloudbreak_gpa_cache_feed_requests_total`          | Counter           | `result`               | gPAs for a fed owner: `memory` (answered without Postgres), `not_cached`, `not_fed`, `behind`. |
+| `cloudbreak_gpa_cache_feed_query_updates_total`     | Counter           | `commitment`, `result` | Per-query feed updates: `updated`, `too_old` (the ring does not reach the query slot), `dropped` (an account failed to encode). |
+| `cloudbreak_gpa_cache_feed_resets_total`            | Counter           | `reason`               | Feed resets: `block_missing` (gap in the gRPC feed) or `health_restored` (indexer gap repair). |
+| `cloudbreak_gpa_cache_feed_blocks`                  | IntGaugeVec       | `kind`                 | Blocks held by the feed: `buffer` (processed, not confirmed yet) and `ring` (recent confirmed). |
 | `cloudbreak_api_processed_requests_total`            | Counter           | `method`, `route`, `reason` | Processed commitment requests for the methods `[processed-accounts]` serves. `route` is `view` when the processed blocks answer, `degraded` when the request reads as confirmed. `reason` is `none`, `no_blocks`, `unhealthy`, `head_behind` or `finalized_above_anchor`. Registered only when `[processed-accounts]` is enabled. |
+| `cloudbreak_api_processed_reads_total`               | Counter           | `method`, `encoding`, `source` | Account reads served from processed blocks. `encoding` is `json_parsed` when the read resolves mints, else `other`. `source` is `postgres` when an account or a mint read Postgres, else `memory`. Registered only when `[processed-accounts]` is enabled. |
+| `cloudbreak_api_processed_read_memory_percent`       | Histogram         | `method`               | Percent of a processed read's keys that the blocks answered (live or closed). Registered only when `[processed-accounts]` is enabled. |
 | `cloudbreak_api_processed_confirm_latency_ms`         | Histogram         | —                      | Time from receiving a processed block to the Postgres confirmed slot reaching it, in milliseconds. Registered only when `[processed-accounts]` is enabled. |
 | `cloudbreak_mint_cache_entries`                      | IntGaugeVec       | `side`, `map`          | Mint cache entries: `immutable`, `mutable`, `tombstone`. `side` is `api` here and `indexer` on the indexer. Registered only with `[mint-cache]`. |
 | `cloudbreak_mint_cache_changes_per_block`            | HistogramVec      | `side`, `kind`         | Mint changes applied per confirmed block: `create`, `update`, `close`, `reinit`. |
@@ -1034,7 +1104,7 @@ All metrics are emitted in the Prometheus text exposition format on each service
 | `cloudbreak_insert_closed_accounts_per_slot_ms`      | Histogram         | —             | Latency in **milliseconds** of inserting closed-account markers for one slot. Buckets: 0.1 ms – 10 s.                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `cloudbreak_current_tokio_tasks`                     | IntGauge          | `task_type`   | Current count of spawned Tokio tasks per category. `task_type` values: `grpc`, `slot_finalizer`, `self_healing_fill_gaps`, `snapshot_processing`, `insert_accounts_chunk`, `insert_closed_accounts`, `startup_snapshot_accounts_cleanup`, `finalize_cleanup_drainer`, `metrics_server`, `epoch_stakes_recomputer`, `largest_accounts_pruner`, `supply_cache_sweeper`. Counter is guarded by `TokioTaskCounterGuard` so panicking tasks still decrement.                                                                                                                                         |
 | `cloudbreak_finalize_slot_handler_queue_size`        | IntGauge          | —             | Pending items in the finalize-slot handler channel. The query tracker reads this via the configured `indexer-metrics` endpoint to pause `CREATE INDEX` when the indexer is behind (`indexer-metrics-threshold`).                                                                                                                                                                                                                                                                                             |
-| `cloudbreak_cleanup_lag_slots`                       | IntGauge          | —             | Finalized slots since the oldest cleanup key still waiting. Cleanup runs off the finalize worker, so this is the signal that it is falling behind, and the query tracker reads it as the second DDL gate (`indexer-cleanup-lag-threshold`).                                                                                                                                                                                                                                                                        |
+| `cloudbreak_cleanup_lag_slots`                       | IntGauge          | —             | Finalized slots since the oldest cleanup key still waiting. Cleanup runs off the finalize worker, so this is the signal that it is falling behind, and the query tracker reads it as the second DDL gate (`indexer-cleanup-lag-threshold`). At rest it includes the `cleanup-delay-slots` slots held back.                                                                                                                                                                                                                                                                        |
 | `cloudbreak_largest_accounts_db_errors`              | Counter           | —             | Largest-accounts DB write/prune errors (record persist, stale/cleared-mint deletes, and the pruner). Only emitted when a largest-accounts section (`[largest-accounts]` / `[token-largest-accounts]`) is enabled.                                                                                                                                                                                                                                                                                                                                                       |
 | `cloudbreak_largest_accounts_stale_mints`            | IntGauge          | —             | Number of tracked mints currently marked stale in the largest-accounts tracker (reservoir exhausted or a persist failure dropped the record). A non-zero value means those mints have no persisted record and `getTokenLargestAccounts` fails fast for them. Only emitted when a largest-accounts section (`[largest-accounts]` / `[token-largest-accounts]`) is enabled.                                                                                                                                                                                                                                             |
 | `cloudbreak_supply_total_lamports`                   | IntGauge          | —             | Running total supply in lamports, updated on every committed block while the supply tracker is live. Only emitted when the `[supply]` section is enabled.                                                                                                                                                                                                                                                                                                                                                     |
@@ -1185,7 +1255,7 @@ New optional modules follow two rules. The mint cache is the reference: `MintCac
 - When the module needs other sections, `XConfig` checks them in `check_required_modules(&self, config)`. The check does nothing while the module is disabled. A section that two binaries share has one check per binary, for example `check_required_api_modules` and `check_required_indexer_modules`.
 - The binary runs these checks at startup, before it builds any module. A failed check stops startup with an error.
 
-**Module: a null-object handle**
+#### Module: a null-object handle
 
 - The handle is `pub struct X(Option<Arc<Inner>>)` and derives `Clone` and `Default`. `Default` is the disabled handle.
 - `X::from_config(Option<&XConfig>)` returns the disabled handle when the section is absent or `enabled = false`. It is the only place where config becomes the module.
@@ -1355,7 +1425,7 @@ The process stays up until the target slot is finalized and the next covering sn
 
 When the hash-check fails, `snapshot-diff` shows which pubkeys differ between the indexer DB and the snapshot, instead of just a hash mismatch. It scans the snapshot into per-prefix temp files, then compares them against the DB filtered by `slot <= target_slot` and the configured program selector.
 
-```
+```text
 cargo run -p cloudbreak -- --config ./cloudbreak.index.toml snapshot-diff \
     --target-slot 416520592 \
     --full-snapshot /path/to/snapshot-...tar.zst \
@@ -1367,7 +1437,7 @@ Optional flags: `--prefix 0a1b` to scan only a single 16-bit prefix, `--keep-tmp
 
 Output ends with four counters:
 
-```
+```text
 match: <pubkeys identical in both>
 mismatch: <pubkeys present in both but with different state>
 only_in_snapshot: <pubkeys in snapshot but missing/older in DB>

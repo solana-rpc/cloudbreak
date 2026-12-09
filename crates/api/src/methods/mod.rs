@@ -27,7 +27,7 @@ pub mod slot;
 pub mod version;
 pub mod vote_accounts;
 
-/// Resolves the requested commitment level according to the API readed config
+/// Resolves the requested commitment level according to the API config it read
 /// on `processed-commitment`. `Confirmed` and `Finalized` pass through
 /// unchanged. `Processed` is either rejected with an error (default) or
 /// converted to `Confirmed`, depending on the configured behavior.

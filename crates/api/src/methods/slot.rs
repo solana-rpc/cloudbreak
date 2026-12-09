@@ -8,11 +8,11 @@ use crate::{
     http::{CloudbreakApiResponse, CloudbreakRpcState},
     methods::processed,
 };
+use cloudbreak_entity::slots;
 use sea_orm::EntityTrait;
 use serde::{Deserialize, Serialize};
 use solana_commitment_config::CommitmentConfig;
 use tokio::time::Instant;
-use cloudbreak_entity::slots;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -36,7 +36,9 @@ pub async fn get_slot(
         if let Some(min_slot) = min_context_slot
             && blocks.slot < min_slot
         {
-            return Err(RpcError::MinContextSlotNotReached { context_slot: blocks.slot });
+            return Err(RpcError::MinContextSlotNotReached {
+                context_slot: blocks.slot,
+            });
         }
         return Ok(CloudbreakApiResponse::Response(blocks.slot));
     }
@@ -67,7 +69,9 @@ pub async fn get_slot(
     if let Some(min_slot) = min_context_slot
         && rpc_latest_slot < min_slot
     {
-        return Err(RpcError::MinContextSlotNotReached { context_slot: rpc_latest_slot });
+        return Err(RpcError::MinContextSlotNotReached {
+            context_slot: rpc_latest_slot,
+        });
     }
 
     tracing::debug!("get_slot: {}µs", start_time.elapsed().as_micros());
