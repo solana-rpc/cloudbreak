@@ -238,13 +238,8 @@ pub(crate) struct AccountsAtSlot {
     pub(crate) block_time: i64,
 }
 
-/// Reads `keys` in order, `None` for an absent or closed key. Without blocks
-/// every key reads Postgres with `sql_template` at the commitment slot. With blocks,
-/// a live key comes from memory and an unknown key reads Postgres at the anchor.
-/// `$1` in the template binds one bytea, or a bytea array when the template
-/// unnests it. `what` names the method in logs and metrics. A query runs on `conn`,
-/// acquired here if the caller has none. A Postgres read checks the cleanup horizon
-/// its statement returns. A retry reads at the confirmed or commitment slot.
+/// Reads `keys` in order, `None` for an absent or closed key. `$1` binds one bytea, or an array
+/// when `sql_template` unnests it. A retry after the horizon check reads without blocks.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn read_accounts(
     state: &CloudbreakRpcState,

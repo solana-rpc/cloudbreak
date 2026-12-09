@@ -17,15 +17,13 @@
 //! leaves the mask in place, and a mask in place reads as closed. That is why this needs
 //! ordering and not a transaction.
 //!
-//! This leans on every serving read seeing one Postgres snapshot: a single statement over both
-//! tables, or several statements in one repeatable-read transaction. It must be rechecked if a
-//! reader ever splits across two snapshots.
+//! This leans on every serving read seeing one Postgres snapshot: one statement over both tables,
+//! or a repeatable-read transaction. It must be rechecked if a reader splits across two snapshots.
 //!
 //! # The cleanup horizon
 //!
-//! A drain commits `cleanup_horizon.h`, the newest finalized slot of its window, before its first
-//! DELETE. A snapshot that sees one of those deletes therefore also sees `h`, so an API read whose
-//! snapshot shows `h` at or below its slot bound sees no delete of a version it needs.
+//! A drain commits `cleanup_horizon.h` before its first DELETE, so a snapshot that sees a delete
+//! sees `h`. An API read whose snapshot shows `h` at or below its slot bound misses no version.
 
 use std::time::Duration;
 

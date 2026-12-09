@@ -427,7 +427,7 @@ pub struct IndexConfig {
     )]
     pub cleanup_interval_slots: u64,
     /// Newest finalized slots no cleanup drain takes. An API read whose slot bound lags the
-    /// finalized slot by up to this many slots still finds the versions they supersede.
+    /// finalized slot by up to this many slots passes its cleanup horizon check.
     #[serde(
         rename = "cleanup-delay-slots",
         default = "IndexConfig::default_cleanup_delay_slots"

@@ -333,7 +333,7 @@ If you want to run a tracker outside Compose, point `endpoint` at it.
 | `finalize-slot-buffer-size`  | `usize` | `1000`  | Buffer size for queuing finalize-slot events.                                                                         |
 | `accounts-owner-map-enabled` | `bool`  | `false` | Enables in-memory account-to-owner map for closed-account handling and owner-change tracking. Increases memory usage. |
 | `cleanup-interval-slots`     | `u64`   | `1`     | Finalized slots between cleanup drains. `1` drains every slot. Higher values coalesce repeat touches of an account into one delete, at the cost of extra account versions every latest-version read scans past. |
-| `cleanup-delay-slots`        | `u64`   | `1`     | Newest finalized slots that no cleanup drain takes. With interval `N` and delay `D`, a drain waits for `N + D` queued slots and deletes the oldest `N`. The `largest_accounts` prune runs `D` slots behind the finalized slot. See [Slot bound and cleanup window](#slot-bound-and-cleanup-window). |
+| `cleanup-delay-slots`        | `u64`   | `1`     | Newest finalized slots that no cleanup drain takes. With interval `N` and delay `D`, a drain waits for `N + D` queued slots and deletes the oldest `N`. The `largest_accounts` prune runs `D` slots behind the finalized slot. A larger delay makes the API cleanup horizon check fail less often. See [Slot bound and cleanup window](#slot-bound-and-cleanup-window). |
 
 #### `[supply]` (optional)
 
@@ -585,7 +585,7 @@ Limits how many full scans of the listed mints run at once. A full scan reads ev
 
 A request is a full scan when it is a `getProgramAccounts` on a token program (or a `getTokenAccountsByMint`) with `memcmp(0, mint)` on a listed mint, no owner filter (`memcmp(32)` of 1 to 32 bytes) and no 32-byte delegate filter (`memcmp(76)`). It waits while `max-concurrent` full scans run, and only then takes a database connection. The wait counts inside `api-queries-timeout`. Then it runs in a transaction with the planner settings below. A request the `[gpa-cache]` serves waits too, because the cache SQL reads the same rows.
 
-The transaction only scopes the planner settings. The API sets them with `set_config(name, value, true)`, which is the same as `SET LOCAL`, so they last until the transaction ends. The API takes one connection for the transaction, applies the settings, and runs the scan on that same connection. The scan only reads, so the API never commits. When the scan ends, fails or times out, the API drops the transaction, and sqlx sends a `ROLLBACK` when the connection returns to the pool. Postgres then reverts the settings, so no other request on that pooled connection runs with them.
+The transaction is the one every `getProgramAccounts` runs in for the `cleanup-horizon` check, or a plain transaction with `cleanup-horizon = "off"`. The API sends the planner settings as `SET LOCAL` in the same round trip as `BEGIN`, so they last until the transaction ends. The scan runs on that same connection. The scan only reads, so the API never commits. When the scan ends, fails or times out, the API drops the transaction, and sqlx sends a `ROLLBACK` when the connection returns to the pool. Postgres then reverts the settings, so no other request on that pooled connection runs with them.
 
 The gauges `cloudbreak_api_inflight_requests{method="big_mint_scan_waiting"}` and `{method="big_mint_scan_running"}` show the queue.
 
@@ -645,6 +645,22 @@ Example:
 
 ```toml
 unhealthy-response = "http-unavailable"
+```
+
+#### `cleanup-horizon` (top-level, optional)
+
+Controls how reads check the indexer's cleanup horizon against their slot bound. See [Slot bound and cleanup window](#slot-bound-and-cleanup-window). This is a top-level key (not inside any section).
+
+| Value       | Description |
+| ----------- | ----------- |
+| `"off"`     | No check. Reads of several statements run without a repeatable-read transaction. |
+| `"observe"` | **(default)** Every read checks the horizon and counts the result in `cloudbreak_api_horizon_checks_total`. Answers are the same as with `off`. |
+| `"enforce"` | A read whose horizon is above its bound waits up to 1 s for the slot syncronizer to reach the horizon and reads once more. If the horizon is still above the bound, the read answers as an unhealthy node (see `unhealthy-response`), so a load balancer can retry it on another node. |
+
+Example:
+
+```toml
+cleanup-horizon = "enforce"
 ```
 
 #### `[vote-accounts]` (optional)
@@ -903,15 +919,22 @@ The API server's `[slot-syncronizer]` section keeps the latest slots in memory f
 
 #### Slot bound and cleanup window
 
-A request reads the latest account version at or below a slot bound. It takes the bound from the slot syncronizer's memory. The Postgres snapshot of its query starts later, when the query runs. The indexer cleanup deletes an older account version once a newer version is finalized. If the cleanup deletes the version at the bound before the query snapshot starts, the query finds no row, and the API returns null or an incomplete answer for a live account. Accounts that change in every slot hit this first.
+A request reads the latest account version at or below a slot bound. It takes the bound from the slot syncronizer's memory. The Postgres snapshot of its query starts later, when the query runs. The indexer cleanup deletes an older account version once a newer version is finalized. If the cleanup deletes the version at the bound before the query snapshot starts, the query finds no row, and the API would return null or an incomplete answer for a live account. Accounts that change in every slot hit this first.
 
-Each method that reads accounts at a bound acquires its Postgres connection first. It then reads the bound and sends the query on that connection, with no wait between them. A wait for a pool connection therefore no longer widens the window. Three things still can:
+The indexer keeps a cleanup horizon `h` in the one-row `cleanup_horizon` table. Each cleanup drain commits `h`, the newest finalized slot of its window, before its first delete. A snapshot that sees one of those deletes therefore also sees `h`. So a read whose snapshot shows `h` at or below its bound sees no delete that could hide its version.
 
-- The slot syncronizer lag. The bound in memory trails the slot row that the indexer wrote in Postgres. `cloudbreak_api_slot_notify_delay_us` shows this lag.
-- A second query in the same request, for example the mint lookup of a `jsonParsed` read, runs a few milliseconds after the first one.
-- Reads that do not acquire first: a processed read answered from the blocks takes its anchor before a key that the blocks do not hold goes to Postgres, `simulateTransaction` runs several queries one after another, and `getVoteAccounts` reads its bound before it waits for a connection.
+The API reads `h` in the same snapshot as the accounts:
 
-`cleanup-delay-slots` in the indexer covers these. The newest finalized slots stay out of every cleanup drain, so a read whose bound lags by up to that many slots still finds its version. The default of `1` fits an API close to Postgres. An API farther from Postgres, or under heavy load, needs a larger delay. A larger delay keeps more old account versions, so latest-version reads scan past more rows. Choose the value for each deployment from `cloudbreak_api_slot_notify_delay_us` and `cloudbreak_api_db_acquire_us` under peak load.
+- `getAccountInfo`, `getMultipleAccounts`, `getTokenAccountBalance`, `getTokenSupply` and `getBalance` select `h` as one more column of their single statement.
+- `getProgramAccounts` and the token account methods, `getTokenLargestAccounts`, `getVoteAccounts` and `simulateTransaction` open a `REPEATABLE READ READ ONLY` transaction. They read `h` first and run their statements in that snapshot. The mint read of `getTokenAccountsByOwner` and `getTokenAccountsByDelegate` with a `mint` filter runs in the same snapshot as the scan.
+- The mint lookups of a `jsonParsed` token scan run on a second connection that imports the scan's snapshot with `SET TRANSACTION SNAPSHOT`. They run while the scan still reads rows, and the scan's transaction stays open until they finish.
+- A processed read whose anchor is below `h` reads at the confirmed slot instead.
+
+`cleanup-horizon` decides what a failed check does. With `enforce` the read waits up to 1 s for the slot syncronizer to reach `h`, takes the new bound and runs once more. If it still fails, the read answers as an unhealthy node. With `observe`, the default, the read is served and only counted. With `off` there is no check and no transaction.
+
+A transaction sets `idle_in_transaction_session_timeout` to `api-queries-timeout`, so a request that is gone cannot hold its snapshot. A `getProgramAccounts` transaction covers the Postgres fetch only. The fetch sends rows to the encoder through an unbounded channel, so a slow client does not keep the transaction open.
+
+`cleanup-delay-slots` in the indexer keeps the newest finalized slots out of every cleanup drain. It is a tuning knob, not a correctness margin. A larger delay makes a failed check rarer, and it keeps more old account versions, so latest-version reads scan past more rows. Choose it from `cloudbreak_api_horizon_checks_total`, `cloudbreak_api_slot_notify_delay_us` and `cloudbreak_api_db_acquire_us` under peak load.
 
 ### Query Tracker Integration
 
@@ -1056,7 +1079,9 @@ All metrics are emitted in the Prometheus text exposition format on each service
 | `cloudbreak_api_cache_hit_percent`                   | Histogram         | `method`, `bytes`      | Per-request GPA cache hit percentage (0-100), bucketed for both ends so fully-cached (`100`) and fully-fresh (`0`) requests stand out. `method` matches the `getProgramAccounts`/token-account `method` labels used by `cloudbreak_api_request_duration_ms` and `bytes` is the same response-size bucket. Reports `0` when the cache is inactive or the response has no accounts. |
 | `cloudbreak_api_response_bytes_total`                | Counter           | `method`, `kind`       | Response bytes served. `kind` ∈ {`total` (all response bytes), `cached` (subset served from the GPA cache; `0` on paths that don't use the cache)}. Effective cache utilization is `kind="cached" / kind="total"` in Grafana. `method` matches the GPA/token-account `method` labels. |
 | `cloudbreak_api_db_pool_connections`                 | Gauge             | `origin`               | SQLx database connection-pool state, sampled at scrape time. `origin` ∈ {`max` (configured `[database].max-connections`), `idle` (connections idle and immediately available), `total` (established connections, i.e. idle + in-use)}. In-use is `total - idle`; headroom before queries start waiting is `max - (total - idle)`, both computable in Grafana. |
-| `cloudbreak_api_db_acquire_us`                       | Histogram         | `pool`                 | Microseconds to acquire a pool connection for a read at a slot bound. `pool` is the pool state at the start: `idle` (a connection was free) or `empty` (the request waited for a release). Does not cover the `getProgramAccounts` Postgres path. |
+| `cloudbreak_api_db_acquire_us`                       | Histogram         | `pool`                 | Microseconds to acquire a pool connection for a read at a slot bound. `pool` is the pool state at the start: `idle` (a connection was free) or `empty` (the request waited for a release). |
+| `cloudbreak_api_horizon_checks_total`                | Counter           | `method`, `result`     | Reads checked against the cleanup horizon. `method` is the JSON-RPC method. `result` ∈ {`ok`, `retried_ok`, `unavailable`}: `ok` when the horizon was at or below the bound, `retried_ok` when it was above and the read after one wait passed, `unavailable` when the read answered as an unhealthy node. With `cleanup-horizon = "observe"` the read is served as it is, and `retried_ok` or `unavailable` says whether the slot syncronizer reached the horizon within 1 s. Not emitted with `off`. |
+| `cloudbreak_api_horizon_wait_us`                     | Histogram         | —                      | Microseconds a read whose horizon was above its bound waited for the slot syncronizer to reach the horizon. A wait that hits the 1 s limit records about 1 s. |
 | `cloudbreak_api_slot_notify_delay_us`                | Histogram         | `commitment`           | Microseconds from the indexer writing a `slots` row to the slot syncronizer applying it. |
 | `cloudbreak_gpa_cache_size_bytes`                    | IntGauge          | —                      | Current size of the GPA cache in bytes. Pair with `cloudbreak_gpa_cache_max_bytes` to compute utilization (`size / max`). |
 | `cloudbreak_gpa_cache_max_bytes`                     | IntGauge          | —                      | Configured maximum size of the GPA cache in bytes (`[gpa-cache].max-total-bytes`). |
@@ -1104,6 +1129,7 @@ All metrics are emitted in the Prometheus text exposition format on each service
 | `cloudbreak_insert_closed_accounts_per_slot_ms`      | Histogram         | —             | Latency in **milliseconds** of inserting closed-account markers for one slot. Buckets: 0.1 ms – 10 s.                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `cloudbreak_current_tokio_tasks`                     | IntGauge          | `task_type`   | Current count of spawned Tokio tasks per category. `task_type` values: `grpc`, `slot_finalizer`, `self_healing_fill_gaps`, `snapshot_processing`, `insert_accounts_chunk`, `insert_closed_accounts`, `startup_snapshot_accounts_cleanup`, `finalize_cleanup_drainer`, `metrics_server`, `epoch_stakes_recomputer`, `largest_accounts_pruner`, `supply_cache_sweeper`. Counter is guarded by `TokioTaskCounterGuard` so panicking tasks still decrement.                                                                                                                                         |
 | `cloudbreak_finalize_slot_handler_queue_size`        | IntGauge          | —             | Pending items in the finalize-slot handler channel. The query tracker reads this via the configured `indexer-metrics` endpoint to pause `CREATE INDEX` when the indexer is behind (`indexer-metrics-threshold`).                                                                                                                                                                                                                                                                                             |
+| `cloudbreak_cleanup_horizon_slot`                    | IntGauge          | —             | The newest `cleanup_horizon.h` this indexer committed: the newest finalized slot whose cleanup deletes may have run. API reads compare it with their slot bound. |
 | `cloudbreak_cleanup_lag_slots`                       | IntGauge          | —             | Finalized slots since the oldest cleanup key still waiting. Cleanup runs off the finalize worker, so this is the signal that it is falling behind, and the query tracker reads it as the second DDL gate (`indexer-cleanup-lag-threshold`). At rest it includes the `cleanup-delay-slots` slots held back.                                                                                                                                                                                                                                                                        |
 | `cloudbreak_largest_accounts_db_errors`              | Counter           | —             | Largest-accounts DB write/prune errors (record persist, stale/cleared-mint deletes, and the pruner). Only emitted when a largest-accounts section (`[largest-accounts]` / `[token-largest-accounts]`) is enabled.                                                                                                                                                                                                                                                                                                                                                       |
 | `cloudbreak_largest_accounts_stale_mints`            | IntGauge          | —             | Number of tracked mints currently marked stale in the largest-accounts tracker (reservoir exhausted or a persist failure dropped the record). A non-zero value means those mints have no persisted record and `getTokenLargestAccounts` fails fast for them. Only emitted when a largest-accounts section (`[largest-accounts]` / `[token-largest-accounts]`) is enabled.                                                                                                                                                                                                                                             |

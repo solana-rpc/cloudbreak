@@ -48,8 +48,8 @@ impl SlotSyncronizerData {
         self.healthy
     }
 
-    /// Read this bound after the query's connection is acquired. The indexer's
-    /// `cleanup-delay-slots` covers the lag. See "Slot bound and cleanup window" in the README.
+    /// Read this bound after the query's connection is acquired. The cleanup horizon check
+    /// catches a bound that lags the cleanup. See "Slot bound and cleanup window" in the README.
     pub fn get_slot_for_commitment(&self, commitment: CommitmentLevel) -> u64 {
         match commitment {
             CommitmentLevel::Finalized => self.finalized_slot.slot,

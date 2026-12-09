@@ -4,9 +4,9 @@ accounts-owner-map-enabled = false
 # Finalized slots between cleanup drains. 1 drains every slot. Higher values coalesce repeat
 # touches into one delete and retain more account versions for reads to scan past.
 cleanup-interval-slots = 1
-# Newest finalized slots no drain takes, so API reads that lag the finalized slot still find
-# the versions they supersede. With interval 5 and delay 1, a drain waits for 6 slots and
-# deletes the oldest 5.
+# Newest finalized slots no drain takes, so API reads that lag the finalized slot by up to this
+# many slots pass their cleanup horizon check. With interval 5 and delay 1, a drain waits for
+# 6 slots and deletes the oldest 5.
 cleanup-delay-slots = 1
 # Keys per cleanup statement. Caps how long one DELETE holds its row locks.
 cleanup-batch-size = 500
