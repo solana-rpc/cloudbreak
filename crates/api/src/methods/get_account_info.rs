@@ -109,6 +109,8 @@ pub async fn get_account_info(
             None
         };
 
+    // Keeps the stored rent_epoch; `new_with_shared_data` forces u64::MAX.
+    #[allow(deprecated)]
     let account_shared_data = AccountSharedData::create_from_existing_shared_data(
         account.lamports,
         account.data.clone(),

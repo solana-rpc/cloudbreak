@@ -11,6 +11,9 @@ use solana_account::{AccountSharedData, ReadableAccount};
 use solana_account_decoder::parse_account_data::AccountAdditionalDataV3;
 use solana_account_decoder::{UiAccountEncoding, encode_ui_account};
 use solana_account_decoder_client_types::{UiAccount, token::UiTokenAmount};
+use solana_accounts_db::account_locks::{
+    DEFAULT_TX_ACCOUNT_LOCKS, TransactionAccountLockLimits, validate_account_locks,
+};
 use solana_address_lookup_table_interface::state::AddressLookupTable;
 use solana_clock::{Epoch, Slot};
 use solana_commitment_config::CommitmentLevel;
@@ -18,7 +21,7 @@ use solana_fee::{FeeFeatures, calculate_fee_details};
 use solana_hash::Hash;
 use solana_loader_v3_interface::state::UpgradeableLoaderState;
 use solana_message::v0::{LoadedAddresses, MessageAddressTableLookup};
-use solana_message::{AddressLoader, VersionedMessage};
+use solana_message::{AccountKeys, AddressLoader, VersionedMessage};
 use solana_nonce_account::verify_nonce_account;
 use solana_packet::PACKET_DATA_SIZE;
 use solana_precompile_error::PrecompileError;
@@ -35,6 +38,7 @@ use solana_rpc_client_api::config::RpcSimulateTransactionConfig;
 use solana_rpc_client_api::response::{
     Response as RpcResponse, RpcBlockhash, RpcSimulateTransactionResult,
 };
+use solana_runtime_transaction::runtime_transaction::RuntimeTransaction;
 use solana_runtime_transaction::transaction_meta::TransactionConfiguration;
 use solana_svm::account_loader::{CheckedTransactionDetails, TransactionCheckResult};
 use solana_svm::transaction_balances::{BalanceCollector, SvmTokenInfo};
@@ -43,17 +47,20 @@ use solana_svm::transaction_processor::{
     ExecutionRecordingConfig, LoadAndExecuteSanitizedTransactionsOutput, TransactionBatchProcessor,
     TransactionProcessingConfig, TransactionProcessingEnvironment,
 };
-use solana_svm_callback::{InvokeContextCallback, TransactionProcessingCallback};
+use solana_svm_callback::{
+    AccountLoadCallback, InvokeContextCallback, TransactionProcessingCallback,
+};
 use solana_svm_transaction::svm_message::{SVMMessage, SVMStaticMessage};
 use solana_syscalls::create_program_runtime_environment;
 use solana_transaction::sanitized::{MessageHash, SanitizedTransaction};
 use solana_transaction::versioned::VersionedTransaction;
+use solana_transaction::versioned::sanitized::SanitizedVersionedTransaction;
 use solana_transaction_error::{AddressLoaderError, TransactionError};
+use solana_transaction_status::parse_ui_inner_instructions;
 use solana_transaction_status_client_types::option_serializer::OptionSerializer;
 use solana_transaction_status_client_types::{
-    UiCompiledInstruction, UiInnerInstructions, UiInstruction, UiLoadedAddresses,
-    UiReturnDataEncoding, UiTransactionEncoding, UiTransactionError, UiTransactionReturnData,
-    UiTransactionTokenBalance,
+    UiInnerInstructions, UiLoadedAddresses, UiReturnDataEncoding, UiTransactionEncoding,
+    UiTransactionError, UiTransactionReturnData, UiTransactionTokenBalance,
 };
 use tokio::time::timeout;
 use tracing::Instrument;
@@ -76,6 +83,19 @@ pub async fn simulate_transaction(
 ) -> Result<RpcResponse<RpcSimulateTransactionResult>, RpcError> {
     let config = config.unwrap_or_default();
 
+    let inner_instructions_encoding = config
+        .inner_instructions_encoding
+        .unwrap_or(UiTransactionEncoding::JsonParsed);
+    if !matches!(
+        inner_instructions_encoding,
+        UiTransactionEncoding::Json | UiTransactionEncoding::JsonParsed
+    ) {
+        return Err(RpcError::InvalidParamsWithMessage(format!(
+            "unsupported inner instructions encoding: {inner_instructions_encoding}. \
+             Supported encodings: json, jsonParsed"
+        )));
+    }
+
     if config.sig_verify && config.replace_recent_blockhash {
         return Err(RpcError::InvalidParamsWithMessage(
             "sigVerify may not be used with replaceRecentBlockhash".to_string(),
@@ -84,8 +104,15 @@ pub async fn simulate_transaction(
 
     let encoding = config.encoding.unwrap_or(UiTransactionEncoding::Base58);
     let tx_bytes = decode_transaction(&transaction, encoding)?;
-    let mut versioned_tx: VersionedTransaction = bincode::deserialize(&tx_bytes).map_err(|e| {
-        RpcError::InvalidParamsWithMessage(format!("failed to deserialize transaction: {e}"))
+    let mut versioned_tx: VersionedTransaction = bincode::deserialize(&tx_bytes).map_err(|_| {
+        RpcError::InvalidParamsWithMessage("failed to deserialize transaction".to_string())
+    })?;
+    // Agave reports any structural sanitize failure with this one fixed text.
+    versioned_tx.sanitize().map_err(|_| {
+        RpcError::InvalidParamsWithMessage(format!(
+            "invalid transaction: {}",
+            TransactionError::SanitizeFailure
+        ))
     })?;
 
     let requested_addresses: Vec<Pubkey> = match &config.accounts {
@@ -168,14 +195,9 @@ pub async fn simulate_transaction(
     reserved.update_active_set(&feature_set);
     let reserved_keys: HashSet<Pubkey> = reserved.active;
 
-    let sanitized_tx = SanitizedTransaction::try_create(
-        versioned_tx,
-        MessageHash::Compute,
-        None,
-        address_loader,
-        &reserved_keys,
-    )
-    .map_err(|e| RpcError::InvalidParamsWithMessage(format!("invalid transaction: {e}")))?;
+    let tx_version = versioned_tx.version();
+    let sanitized_tx = sanitize_transaction(versioned_tx, address_loader, &reserved_keys)
+        .map_err(|e| RpcError::InvalidParamsWithMessage(format!("invalid transaction: {e}")))?;
 
     // Agave verifies after sanitizing and reports a bad signature inside the result,
     // not as a JSON-RPC error.
@@ -272,14 +294,19 @@ pub async fn simulate_transaction(
         fee_details,
     };
 
-    let check_result: TransactionCheckResult = if runnable {
-        Ok(CheckedTransactionDetails::new(
-            nonce_address,
-            budget_and_limits,
-        ))
-    } else {
-        Err(TransactionError::BlockhashNotFound)
-    };
+    let lock_result = account_lock_limits(&feature_set)
+        .for_version(tx_version)
+        .and_then(|limit| validate_account_locks(sanitized_tx.message().account_keys(), limit));
+    let check_result: TransactionCheckResult = lock_result.and_then(|()| {
+        if runnable {
+            Ok(CheckedTransactionDetails::new(
+                nonce_address,
+                budget_and_limits,
+            ))
+        } else {
+            Err(TransactionError::BlockhashNotFound)
+        }
+    });
 
     let epoch = solana_epoch_schedule::EpochSchedule::default().get_epoch(slot);
     let output = execute(
@@ -296,6 +323,8 @@ pub async fn simulate_transaction(
     let value = map_result(
         output,
         &config,
+        inner_instructions_encoding,
+        &sanitized_tx,
         loaded_addresses,
         replacement_blockhash,
         &fallback_accounts,
@@ -458,7 +487,14 @@ fn resolve_nonce(
     accounts: &HashMap<Pubkey, (AccountSharedData, Slot)>,
 ) -> Option<(Pubkey, u64)> {
     let message = sanitized_tx.message();
-    let nonce_address = SVMMessage::get_durable_nonce(message)?;
+    let nonce_address = SVMStaticMessage::get_durable_nonce(message, false)?;
+    // The static lookup checks requested writability only; check the resolved lock too.
+    let nonce_index = SVMStaticMessage::static_account_keys(message)
+        .iter()
+        .position(|key| key == nonce_address)?;
+    if !SVMMessage::is_writable(message, nonce_index) {
+        return None;
+    }
     let (account, _) = accounts.get(nonce_address)?;
     let data = verify_nonce_account(account, message.recent_blockhash())?;
     SVMStaticMessage::get_ix_signers(message, 0)
@@ -477,16 +513,15 @@ fn decode_transaction(data: &str, encoding: UiTransactionEncoding) -> Result<Vec
         UiTransactionEncoding::Base58 | UiTransactionEncoding::Binary => {
             if data.len() > MAX_BASE58_SIZE {
                 return Err(RpcError::InvalidParamsWithMessage(format!(
-                    "base58 encoded {} too large: {} bytes (max: encoded/raw {}/{})",
-                    std::any::type_name::<VersionedTransaction>(),
+                    "base58 encoded data too large: {} bytes (max: encoded/raw {}/{})",
                     data.len(),
                     MAX_BASE58_SIZE,
                     PACKET_DATA_SIZE,
                 )));
             }
-            let bytes = bs58::decode(data)
-                .into_vec()
-                .map_err(|e| RpcError::InvalidParamsWithMessage(format!("invalid base58: {e}")))?;
+            let bytes = bs58::decode(data).into_vec().map_err(|e| {
+                RpcError::InvalidParamsWithMessage(format!("invalid base58 encoding: {e:?}"))
+            })?;
             (bytes, PACKET_DATA_SIZE)
         }
         UiTransactionEncoding::Base64 => {
@@ -501,28 +536,26 @@ fn decode_transaction(data: &str, encoding: UiTransactionEncoding) -> Result<Vec
             };
             if data.len() > max_encoded_size {
                 return Err(RpcError::InvalidParamsWithMessage(format!(
-                    "base64 encoded {} too large: {} bytes (max: encoded/raw {}/{})",
-                    std::any::type_name::<VersionedTransaction>(),
+                    "base64 encoded data too large: {} bytes (max: encoded/raw {}/{})",
                     data.len(),
                     max_encoded_size,
                     max_raw_size,
                 )));
             }
-            let bytes = base64::prelude::BASE64_STANDARD
-                .decode(data)
-                .map_err(|e| RpcError::InvalidParamsWithMessage(format!("invalid base64: {e}")))?;
+            let bytes = base64::prelude::BASE64_STANDARD.decode(data).map_err(|e| {
+                RpcError::InvalidParamsWithMessage(format!("invalid base64 encoding: {e:?}"))
+            })?;
             (bytes, max_raw_size)
         }
         other => {
             return Err(RpcError::InvalidParamsWithMessage(format!(
-                "unsupported transaction encoding: {other:?}"
+                "unsupported encoding: {other}. Supported encodings: base58, base64"
             )));
         }
     };
     if bytes.len() > max_raw_size {
         return Err(RpcError::InvalidParamsWithMessage(format!(
-            "decoded {} too large: {} bytes (max: {} bytes)",
-            std::any::type_name::<VersionedTransaction>(),
+            "decoded data too large: {} bytes (max: {} bytes)",
             bytes.len(),
             max_raw_size
         )));
@@ -568,9 +601,12 @@ fn error_only(
 }
 
 /// Map the SVM output for the single simulated transaction into the RPC result
+#[allow(clippy::too_many_arguments)]
 fn map_result(
     output: LoadAndExecuteSanitizedTransactionsOutput,
     config: &RpcSimulateTransactionConfig,
+    inner_instructions_encoding: UiTransactionEncoding,
+    sanitized_tx: &SanitizedTransaction,
     loaded_addresses: UiLoadedAddresses,
     replacement_blockhash: Option<RpcBlockhash>,
     fallback_accounts: &HashMap<Pubkey, (AccountSharedData, Slot)>,
@@ -629,10 +665,13 @@ fn map_result(
             let inner_instructions = config
                 .inner_instructions
                 .then(|| {
-                    details
-                        .inner_instructions
-                        .as_ref()
-                        .map(map_inner_instructions)
+                    details.inner_instructions.as_ref().map(|list| {
+                        map_inner_instructions(
+                            list,
+                            inner_instructions_encoding,
+                            &sanitized_tx.message().account_keys(),
+                        )
+                    })
                 })
                 .flatten();
             let accounts = if err.is_some() {
@@ -664,12 +703,7 @@ fn map_result(
             Some(Vec::new()),
             none_accounts,
             Some(0),
-            Some(
-                fees.rollback_accounts
-                    .iter()
-                    .map(|(_, account)| account.data().len())
-                    .sum::<usize>() as u32,
-            ),
+            Some(fees.loaded_accounts_data_size),
             Some(fees.fee_details.total_fee()),
             None,
             None,
@@ -765,27 +799,52 @@ fn ui_token_amount(amount: u64, decimals: u8) -> UiTokenAmount {
     }
 }
 
-/// Map recorded inner instructions; the outer index is the top-level instruction
-/// index, and empty inner lists are skipped (matching Agave).
+/// Map recorded inner instructions as Agave does: skip empty lists, then
+/// return compiled (`json`) or parsed (`jsonParsed`) instructions.
 fn map_inner_instructions(
     list: &solana_message::inner_instruction::InnerInstructionsList,
+    encoding: UiTransactionEncoding,
+    account_keys: &AccountKeys,
 ) -> Vec<UiInnerInstructions> {
-    list.iter()
-        .enumerate()
-        .filter(|(_, inner)| !inner.is_empty())
-        .map(|(index, inner)| UiInnerInstructions {
-            index: index as u8,
-            instructions: inner
-                .iter()
-                .map(|ix| {
-                    UiInstruction::Compiled(UiCompiledInstruction::from(
-                        &ix.instruction,
-                        Some(u32::from(ix.stack_height)),
-                    ))
-                })
-                .collect(),
+    solana_transaction_status::map_inner_instructions(list.clone())
+        .map(|converted| match encoding {
+            UiTransactionEncoding::Json => UiInnerInstructions::from(converted),
+            _ => parse_ui_inner_instructions(converted, account_keys),
         })
         .collect()
+}
+
+/// Account lock limits per transaction version, as `Bank::get_transaction_account_lock_limits`.
+fn account_lock_limits(feature_set: &FeatureSet) -> TransactionAccountLockLimits {
+    let v1 = if feature_set.is_active(&agave_feature_set::increase_tx_v1_account_lock_limit::id()) {
+        96
+    } else {
+        DEFAULT_TX_ACCOUNT_LOCKS
+    };
+    TransactionAccountLockLimits {
+        legacy: DEFAULT_TX_ACCOUNT_LOCKS,
+        v0: DEFAULT_TX_ACCOUNT_LOCKS,
+        v1,
+    }
+}
+
+/// Sanitize as Agave's RuntimeTransaction does: limits, heap size and unique keys.
+fn sanitize_transaction(
+    versioned_tx: VersionedTransaction,
+    address_loader: impl AddressLoader,
+    reserved_keys: &HashSet<Pubkey>,
+) -> Result<SanitizedTransaction, TransactionError> {
+    let static_tx = RuntimeTransaction::<SanitizedVersionedTransaction>::try_from(
+        versioned_tx,
+        MessageHash::Compute,
+        None,
+    )?;
+    let tx = RuntimeTransaction::<SanitizedTransaction>::try_from(
+        static_tx,
+        address_loader,
+        reserved_keys,
+    )?;
+    Ok(tx.into_inner_transaction())
 }
 
 /// Post-execution state of each requested address, or `None` if the tx did not load it
@@ -904,13 +963,15 @@ impl InvokeContextCallback for SimulationBank {
     }
 }
 
-impl TransactionProcessingCallback for SimulationBank {
+impl AccountLoadCallback for SimulationBank {
     fn get_account_shared_data(&self, pubkey: &Pubkey) -> Option<AccountSharedData> {
         self.accounts
             .get(pubkey)
             .map(|(account, _slot)| account.clone())
     }
 }
+
+impl TransactionProcessingCallback for SimulationBank {}
 
 /// Resolves Address Lookup Tables from a pre-fetched `table -> addresses` map.
 /// Cheap to clone (the trait takes `self` by value); the map is behind an `Arc`.
@@ -1015,6 +1076,8 @@ async fn fetch_accounts(
             .unwrap_or(0);
         let data: Vec<u8> = row.get("data");
 
+        // Keeps the stored rent_epoch; `new_with_shared_data` forces u64::MAX.
+        #[allow(deprecated)]
         let account = AccountSharedData::create_from_existing_shared_data(
             lamports,
             Arc::new(data),
@@ -1179,10 +1242,91 @@ fn execute(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn decode_err(data: &str, encoding: UiTransactionEncoding) -> String {
+        match decode_transaction(data, encoding) {
+            Err(RpcError::InvalidParamsWithMessage(m)) => m,
+            other => panic!("expected invalid params, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn decode_errors_use_agave_text() {
+        assert_eq!(
+            decode_err("", UiTransactionEncoding::Json),
+            "unsupported encoding: json. Supported encodings: base58, base64"
+        );
+        let base58 = decode_err("0OIl", UiTransactionEncoding::Base58);
+        assert!(base58.starts_with("invalid base58 encoding: "));
+        let base64 = decode_err("!!", UiTransactionEncoding::Base64);
+        assert!(base64.starts_with("invalid base64 encoding: "));
+    }
     use cloudbreak_core::utils::token::LEGACY_TOKEN_PROGRAM_ID;
     use solana_account::Account;
 
     const MINT_DECIMALS: u8 = 6;
+
+    fn v1_tx(num_signers: u8, account_keys: Vec<Pubkey>) -> VersionedTransaction {
+        let message = solana_message::v1::Message {
+            header: solana_message::MessageHeader {
+                num_required_signatures: num_signers,
+                num_readonly_signed_accounts: 0,
+                num_readonly_unsigned_accounts: 0,
+            },
+            config: solana_message::v1::TransactionConfig::empty(),
+            lifetime_specifier: Hash::default(),
+            account_keys,
+            instructions: Vec::new(),
+        };
+        VersionedTransaction {
+            signatures: vec![Default::default(); usize::from(num_signers)],
+            message: VersionedMessage::V1(message),
+        }
+    }
+
+    fn sanitize(tx: VersionedTransaction) -> Result<SanitizedTransaction, TransactionError> {
+        let loader = solana_message::SimpleAddressLoader::Disabled;
+        sanitize_transaction(tx, loader, &HashSet::new())
+    }
+
+    #[test]
+    fn v1_with_twelve_signers_is_accepted() {
+        let keys = (0..12).map(|_| Pubkey::new_unique()).collect();
+        assert!(sanitize(v1_tx(12, keys)).is_ok());
+    }
+
+    #[test]
+    fn v1_with_thirteen_signers_is_rejected() {
+        let keys = (0..13).map(|_| Pubkey::new_unique()).collect();
+        assert_eq!(
+            sanitize(v1_tx(13, keys)).err(),
+            Some(TransactionError::SanitizeFailure)
+        );
+    }
+
+    #[test]
+    fn v1_with_duplicate_keys_is_rejected() {
+        let key = Pubkey::new_unique();
+        assert_eq!(
+            sanitize(v1_tx(1, vec![key, key])).err(),
+            Some(TransactionError::AccountLoadedTwice)
+        );
+    }
+
+    #[test]
+    fn v1_lock_limit_follows_the_feature_gate() {
+        let mut features = FeatureSet::default();
+        let v1 = solana_transaction::versioned::TransactionVersion::Number(1);
+        assert_eq!(
+            account_lock_limits(&features).for_version(v1.clone()),
+            Ok(64)
+        );
+        features.activate(
+            &agave_feature_set::increase_tx_v1_account_lock_limit::id(),
+            0,
+        );
+        assert_eq!(account_lock_limits(&features).for_version(v1), Ok(96));
+    }
 
     fn account(data: Vec<u8>, owner: Pubkey) -> AccountSharedData {
         AccountSharedData::from(Account {

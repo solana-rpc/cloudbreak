@@ -16,6 +16,10 @@ authors = [
   "Mateusz Mroz",
 ]
 
+# The release and toolchain scripts read the Agave version from solana-runtime in Cargo.lock.
+[package.metadata.cargo-shear]
+ignored = ["solana-runtime"]
+
 [dependencies]
 agave-fs = { workspace = true }
 anyhow = { workspace = true }
