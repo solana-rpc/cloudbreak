@@ -16,6 +16,7 @@ use crate::error::RpcError;
 use crate::http::CloudbreakRpcState;
 use crate::methods::processed;
 use crate::methods::version::response_context;
+use crate::modules::cleanup_horizon::{HorizonCheck, HorizonVerdict, horizon_column};
 use crate::{db_query, metrics};
 
 #[tracing::instrument(name = "get_balance_rpc", skip_all, fields(pubkey = %pubkey))]
@@ -32,7 +33,7 @@ pub async fn get_balance(
         .parse()
         .map_err(|e| RpcError::PubkeyValidationError(format!("{e:?}")))?;
 
-    let read = processed::read(state, config.commitment, "getBalance")?;
+    let mut read = processed::read(state, config.commitment, "getBalance")?;
 
     // A key written in the blocks answers from memory at the head slot.
     if let Some(blocks) = &read.blocks {
@@ -58,50 +59,77 @@ pub async fn get_balance(
         }
     }
 
-    // The slot bound is the blocks anchor, or the slot at the commitment.
-    let slot_bound = match &read.blocks {
-        Some(blocks) => blocks.anchor_slot.to_string(),
-        None => format!(
-            "(SELECT slot FROM slots WHERE commitment = {})",
+    let mut horizon = HorizonCheck::new(state, "getBalance", read.commitment);
+    let (row_slot, owner_bytes, lamports) = loop {
+        // The slot bound is the blocks anchor, or the slot at the commitment.
+        let slot_bound = match &read.blocks {
+            Some(blocks) => blocks.anchor_slot.to_string(),
+            None => format!(
+                "(SELECT slot FROM slots WHERE commitment = {})",
+                read.commitment as i32
+            ),
+        };
+        let health = format!(
+            "(SELECT health FROM slots WHERE commitment = {})",
             read.commitment as i32
-        ),
-    };
-
-    let sql_template = include_str!("../db/getBalance.sql");
-    let pubkey_hex = format!("'\\x{}'::bytea", hex::encode(pubkey.as_ref()));
-    let sql = sql_template.replace("$1", &pubkey_hex);
-    let sql = sql.replace("$2", &slot_bound);
-    let sql = db_query::add_trace_traceparent_to_query(&sql);
-
-    tracing::debug!(target: "get_balance_sql", "## sql: {}", sql);
-
-    let pool = state.database.get_postgres_connection_pool();
-    let rows = timeout(state.queries_timeout, async {
-        let span = tracing::info_span!("get_balance_db");
-        sqlx::raw_sql(&sql).fetch_all(pool).instrument(span).await
-    })
-    .await
-    .map_err(|_elapsed| {
-        tracing::error!("getBalance query timed out");
-        RpcError::InternalError
-    })?
-    .map_err(|e| {
-        tracing::error!("Database query error: {}", e);
-        RpcError::InternalError
-    })?;
-
-    let row = rows.first().ok_or_else(|| {
-        tracing::error!(
-            "getBalance: slots table missing entry for commitment {:?}",
-            read.commitment
         );
-        RpcError::InternalError
-    })?;
+
+        let sql_template = include_str!("../db/getBalance.sql");
+        let pubkey_hex = format!("'\\x{}'::bytea", hex::encode(pubkey.as_ref()));
+        let sql = sql_template
+            .replace("$1", &pubkey_hex)
+            .replace("$2", &slot_bound)
+            .replace("$3", &health);
+        let sql = db_query::add_trace_traceparent_to_query(&sql);
+
+        tracing::debug!(target: "get_balance_sql", "## sql: {}", sql);
+
+        let pool = state.database.get_postgres_connection_pool();
+        let rows = timeout(state.queries_timeout, async {
+            let span = tracing::info_span!("get_balance_db");
+            sqlx::raw_sql(&sql).fetch_all(pool).instrument(span).await
+        })
+        .await
+        .map_err(|_elapsed| {
+            tracing::error!("getBalance query timed out");
+            RpcError::InternalError
+        })?
+        .map_err(|e| {
+            tracing::error!("Database query error: {}", e);
+            RpcError::InternalError
+        })?;
+
+        let row = rows.first().ok_or_else(|| {
+            tracing::error!(
+                "getBalance: slots table missing entry for commitment {:?}",
+                read.commitment
+            );
+            RpcError::InternalError
+        })?;
+
+        if !row.try_get::<bool, _>("health").unwrap_or(false) {
+            return Err(state.node_unhealthy());
+        }
+
+        let row_slot = row.get::<i64, _>("context_slot") as u64;
+        match horizon.check(state, horizon_column(row)?, row_slot).await? {
+            // `owner` and `lamports` are NULL when no account row is found.
+            HorizonVerdict::Serve => {
+                break (
+                    row_slot,
+                    row.try_get::<Vec<u8>, _>("owner").ok(),
+                    row.try_get::<i64, _>("lamports").ok(),
+                );
+            }
+            // An anchor below the horizon reads at the confirmed slot instead.
+            HorizonVerdict::Retry => read.blocks = None,
+        }
+    };
 
     // With blocks the context slot is the head slot.
     let context_slot = match &read.blocks {
         Some(blocks) => blocks.slot,
-        None => row.get::<i64, _>("context_slot") as u64,
+        None => row_slot,
     };
 
     if let Some(min_context_slot) = config.min_context_slot
@@ -109,11 +137,6 @@ pub async fn get_balance(
     {
         return Err(RpcError::MinContextSlotNotReached { context_slot });
     }
-
-    // `owner` and `lamports` are nullable when the LEFT JOIN finds no
-    // matching account row (account not found or closed at all relevant slots).
-    let owner_bytes: Option<Vec<u8>> = row.try_get("owner").ok();
-    let lamports: Option<i64> = row.try_get("lamports").ok();
 
     let (Some(owner_bytes), Some(lamports)) = (owner_bytes, lamports) else {
         return Ok(RpcResponse {

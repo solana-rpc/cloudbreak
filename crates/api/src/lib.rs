@@ -236,6 +236,7 @@ pub async fn run(config: &str) -> cloudbreak_core::Result<()> {
         request_timeout,
         config.processed_commitment,
         config.unhealthy_response,
+        config.cleanup_horizon,
         gpa_processor,
         config.genesis_hash.clone(),
         vote_accounts_supported,

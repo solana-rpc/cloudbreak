@@ -1060,7 +1060,10 @@ async fn fetch_accounts(
 
     let mut map = HashMap::with_capacity(rows.len());
     for row in &rows {
-        let pubkey_bytes: Vec<u8> = row.get("pubkey");
+        // The row with a NULL pubkey only carries the cleanup horizon.
+        let Ok(Some(pubkey_bytes)) = row.try_get::<Option<Vec<u8>>, _>("pubkey") else {
+            continue;
+        };
         let Ok(pubkey) = Pubkey::try_from(pubkey_bytes.as_slice()) else {
             continue;
         };

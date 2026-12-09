@@ -69,13 +69,16 @@ latest_account AS (
     ) AS latest_unified ON TRUE
 )
 
+-- Always at least one row: `cleanup_horizon` carries h for the horizon check, and a row with a
+-- NULL pubkey stands for no live account.
 SELECT
-    pubkey,
-    owner,
-    lamports,
-    slot,
-    executable,
-    rent_epoch,
-    data
-FROM latest_account
-WHERE lamports > 0;
+    cleanup_horizon.h AS cleanup_horizon,
+    latest_account.pubkey,
+    latest_account.owner,
+    latest_account.lamports,
+    latest_account.slot,
+    latest_account.executable,
+    latest_account.rent_epoch,
+    latest_account.data
+FROM cleanup_horizon
+LEFT JOIN latest_account ON latest_account.lamports > 0;

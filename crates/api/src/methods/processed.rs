@@ -48,6 +48,7 @@ use tracing::Instrument;
 use crate::error::RpcError;
 use crate::http::CloudbreakRpcState;
 use crate::methods::resolve_commitment;
+use crate::modules::cleanup_horizon::{HorizonCheck, HorizonVerdict, horizon_column};
 use crate::slot_syncronizer::SlotSyncronizerData;
 use crate::{db_query, metrics};
 use cloudbreak_core::utils::token::is_token_program;
@@ -230,61 +231,99 @@ impl Account {
     }
 }
 
+/// The accounts of a read and the context slot and block time they answer at.
+pub(crate) struct AccountsAtSlot {
+    pub(crate) accounts: Vec<Option<Account>>,
+    pub(crate) slot: u64,
+    pub(crate) block_time: i64,
+}
+
 /// Reads `keys` in order, `None` for an absent or closed key. Without blocks
-/// every key reads Postgres with `sql_template` at `latest_slot`. With blocks,
+/// every key reads Postgres with `sql_template` at the commitment slot. With blocks,
 /// a live key comes from memory and an unknown key reads Postgres at the anchor.
 /// `$1` in the template binds one bytea, or a bytea array when the template
-/// unnests it. `what` names the method in logs. A query runs on `conn`,
-/// acquired here if the caller has none.
+/// unnests it. `what` names the method in logs and metrics. A query runs on `conn`,
+/// acquired here if the caller has none. A Postgres read checks the cleanup horizon
+/// its statement returns. A retry reads at the confirmed or commitment slot.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn read_accounts(
     state: &CloudbreakRpcState,
     conn: &mut Conn,
-    read: &Read,
+    mut read: Read,
     keys: &[Pubkey],
     sql_template: &str,
-    latest_slot: u64,
     with_mint: bool,
-    what: &str,
-) -> Result<Vec<Option<Account>>, RpcError> {
-    let in_blocks: Vec<ProcessedAccount<'_>> = match &read.blocks {
-        Some(blocks) => blocks
-            .read_span(what)
-            .in_scope(|| keys.iter().map(|key| blocks.get_account(key)).collect()),
-        None => vec![ProcessedAccount::Unknown; keys.len()],
-    };
-    let unknown: Vec<Pubkey> = keys
-        .iter()
-        .zip(&in_blocks)
-        .filter(|(_, from_blocks)| matches!(from_blocks, ProcessedAccount::Unknown))
-        .map(|(key, _)| *key)
-        .collect();
+    what: &'static str,
+) -> Result<AccountsAtSlot, RpcError> {
+    let mut horizon_check = HorizonCheck::new(state, what, read.commitment);
+    loop {
+        let (slot, block_time) = read.slot_and_block_time(state, Some(conn)).await?;
+        let bound = read.sql_slot_bound(slot);
+        let in_blocks: Vec<ProcessedAccount<'_>> = match &read.blocks {
+            Some(blocks) => blocks
+                .read_span(what)
+                .in_scope(|| keys.iter().map(|key| blocks.get_account(key)).collect()),
+            None => vec![ProcessedAccount::Unknown; keys.len()],
+        };
+        let unknown: Vec<Pubkey> = keys
+            .iter()
+            .zip(&in_blocks)
+            .filter(|(_, from_blocks)| matches!(from_blocks, ProcessedAccount::Unknown))
+            .map(|(key, _)| *key)
+            .collect();
 
-    let mut found = HashMap::with_capacity(unknown.len());
-    if !unknown.is_empty() {
-        let bound = read.sql_slot_bound(latest_slot);
-        let conn = connection(state, conn).await?;
-        for row in fetch_accounts(state, conn, sql_template, &unknown, bound, what).await? {
-            found.insert(
-                pubkey_column(&row, "pubkey")?,
-                Account::from_row(&row, with_mint)?,
+        // The highest `h` any statement of this read returned.
+        let mut horizon = None;
+        let mut found = HashMap::with_capacity(unknown.len());
+        if !unknown.is_empty() {
+            let conn = connection(state, conn).await?;
+            let rows = fetch_accounts(state, conn, sql_template, &unknown, bound, what).await?;
+            horizon = horizon.max(Some(rows.horizon));
+            for row in &rows.accounts {
+                found.insert(
+                    pubkey_column(row, "pubkey")?,
+                    Account::from_row(row, with_mint)?,
+                );
+            }
+        }
+
+        let mut accounts = in_key_order(keys, &in_blocks, found);
+        if let Some(blocks) = &read.blocks {
+            let mints_horizon = if with_mint {
+                resolve_mints(state, conn, blocks, &mut accounts, &in_blocks).await?
+            } else {
+                None
+            };
+            horizon = horizon.max(mints_horizon);
+            count_processed_read(
+                what,
+                with_mint,
+                !unknown.is_empty() || mints_horizon.is_some(),
             );
+            if !keys.is_empty() {
+                let from_memory = keys.len() - unknown.len();
+                metrics::CLOUDBREAK_API_PROCESSED_READ_MEMORY_PERCENT
+                    .with_label_values(&[what])
+                    .observe(from_memory as f64 * 100.0 / keys.len() as f64);
+            }
         }
-    }
 
-    let mut accounts = in_key_order(keys, &in_blocks, found);
-    if let Some(blocks) = &read.blocks {
-        let mints_from_postgres =
-            with_mint && resolve_mints(state, conn, blocks, &mut accounts, &in_blocks).await?;
-        count_processed_read(what, with_mint, !unknown.is_empty() || mints_from_postgres);
-        if !keys.is_empty() {
-            let from_memory = keys.len() - unknown.len();
-            metrics::CLOUDBREAK_API_PROCESSED_READ_MEMORY_PERCENT
-                .with_label_values(&[what])
-                .observe(from_memory as f64 * 100.0 / keys.len() as f64);
+        let verdict = match horizon {
+            Some(horizon) => horizon_check.check(state, horizon, bound).await?,
+            None => HorizonVerdict::Serve,
+        };
+        match verdict {
+            HorizonVerdict::Serve => {
+                return Ok(AccountsAtSlot {
+                    accounts,
+                    slot,
+                    block_time,
+                });
+            }
+            // An anchor below the horizon reads at the confirmed slot instead.
+            HorizonVerdict::Retry => read.blocks = None,
         }
     }
-    Ok(accounts)
 }
 
 /// Counts a read with blocks. `with_mint` is jsonParsed for gAI and gMA, and always set for
@@ -314,14 +353,14 @@ fn in_key_order(
 }
 
 /// Fills the mint data of token accounts from the blocks, or from Postgres at the anchor.
-/// Returns whether it read Postgres.
+/// Returns the cleanup horizon of the Postgres read, `None` when it read none.
 async fn resolve_mints(
     state: &CloudbreakRpcState,
     conn: &mut Conn,
     blocks: &ProcessedBlocks,
     accounts: &mut [Option<Account>],
     in_blocks: &[ProcessedAccount<'_>],
-) -> Result<bool, RpcError> {
+) -> Result<Option<u64>, RpcError> {
     let mut queried: Vec<(usize, Pubkey)> = Vec::new();
     for (index, (account, from_blocks)) in accounts.iter_mut().zip(in_blocks).enumerate() {
         let Some(account) = account else {
@@ -341,7 +380,7 @@ async fn resolve_mints(
         }
     }
     if queried.is_empty() {
-        return Ok(false);
+        return Ok(None);
     }
 
     let mut mints: Vec<Pubkey> = queried.iter().map(|(_, mint)| *mint).collect();
@@ -357,8 +396,8 @@ async fn resolve_mints(
         "processed mint",
     )
     .await?;
-    let mut found = HashMap::with_capacity(rows.len());
-    for row in &rows {
+    let mut found = HashMap::with_capacity(rows.accounts.len());
+    for row in &rows.accounts {
         let data = Arc::new(column::<Vec<u8>>(row, "data")?);
         found.insert(pubkey_column(row, "pubkey")?, data);
     }
@@ -367,10 +406,17 @@ async fn resolve_mints(
             account.mint_data = found.get(&mint).cloned();
         }
     }
-    Ok(true)
+    Ok(Some(rows.horizon))
 }
 
-/// Runs `sql_template` on `conn` for `keys` bounded at `slot` under the API query timeout.
+/// The live account rows of one statement and the cleanup horizon it returned.
+struct AccountRows {
+    accounts: Vec<PgRow>,
+    horizon: u64,
+}
+
+/// Runs `sql_template` on `conn` for `keys` bounded at `slot` under the API query timeout. A row
+/// with a NULL pubkey only carries the horizon.
 async fn fetch_accounts(
     state: &CloudbreakRpcState,
     conn: &mut PgConnection,
@@ -378,7 +424,7 @@ async fn fetch_accounts(
     keys: &[Pubkey],
     slot: u64,
     what: &str,
-) -> Result<Vec<PgRow>, RpcError> {
+) -> Result<AccountRows, RpcError> {
     let traceparent = db_query::traceparent_comment();
     let sql = match &traceparent {
         Some(comment) => format!("{comment} {sql_template}"),
@@ -400,7 +446,7 @@ async fn fetch_accounts(
     };
     let query = query.bind(slot as i64);
 
-    timeout(state.queries_timeout, async {
+    let rows = timeout(state.queries_timeout, async {
         let span = tracing::info_span!("account_db", method = what);
         query.fetch_all(conn).instrument(span).await
     })
@@ -412,7 +458,17 @@ async fn fetch_accounts(
     .map_err(|e| {
         tracing::error!("Database query error: {}", e);
         RpcError::InternalError
-    })
+    })?;
+
+    let horizon = horizon_column(rows.first().ok_or_else(|| {
+        tracing::error!("{what} query returned no cleanup horizon row");
+        RpcError::InternalError
+    })?)?;
+    let accounts = rows
+        .into_iter()
+        .filter(|row| matches!(row.try_get::<Option<&[u8]>, _>("pubkey"), Ok(Some(_))))
+        .collect();
+    Ok(AccountRows { accounts, horizon })
 }
 
 /// Decodes one column; a bad value is a -32603 for the request, never a panic.

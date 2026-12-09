@@ -6,9 +6,14 @@
 -- $1 = pubkey  (bytea literal)
 -- $2 = slot bound: a slot literal, or a subquery on the slots table.
 --      No row when the bound is NULL, so a missing slots entry answers no rows.
+-- $3 = node health: a subquery on the slots table.
 WITH latest_slot AS (
-    SELECT slot
-    FROM (SELECT $2::bigint AS slot) AS bound
+    SELECT
+        slot,
+        health
+    FROM (SELECT
+        $2::bigint AS slot,
+        $3::boolean AS health) AS bound
     WHERE slot IS NOT NULL
 ),
 
@@ -43,7 +48,10 @@ latest_account AS (
 
 SELECT
     latest_slot.slot AS context_slot,
+    latest_slot.health,
+    cleanup_horizon.h AS cleanup_horizon,
     latest_account.owner,
     latest_account.lamports
 FROM latest_slot
+CROSS JOIN cleanup_horizon
 LEFT JOIN latest_account ON TRUE;

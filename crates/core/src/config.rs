@@ -786,6 +786,21 @@ pub enum UnhealthyResponseBehavior {
     HttpUnavailable,
 }
 
+/// How the API checks a read's slot bound against the indexer's cleanup horizon, which it reads
+/// in the same Postgres snapshot as the accounts.
+#[derive(Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum CleanupHorizonMode {
+    /// Reads run without the horizon check and without the repeatable-read transactions.
+    Off,
+    /// Checks and counts every read, and answers as `off` does.
+    #[default]
+    Observe,
+    /// A read whose horizon is above its bound waits for the bound to catch up and runs once more.
+    /// If the horizon is still above, it answers as an unhealthy node.
+    Enforce,
+}
+
 #[derive(Deserialize, Debug)]
 pub struct ApiConfig {
     pub database: DatabaseConfig,
@@ -806,6 +821,9 @@ pub struct ApiConfig {
     /// How the API responds to requests while the node is unhealthy.
     #[serde(rename = "unhealthy-response", default)]
     pub unhealthy_response: UnhealthyResponseBehavior,
+    /// How reads check the indexer's cleanup horizon. See [`CleanupHorizonMode`].
+    #[serde(rename = "cleanup-horizon", default)]
+    pub cleanup_horizon: CleanupHorizonMode,
     #[serde(rename = "gpa-cache")]
     pub gpa_cache: Option<GpaCacheConfig>,
     #[serde(rename = "genesis-hash", default = "ApiConfig::default_genesis_hash")]

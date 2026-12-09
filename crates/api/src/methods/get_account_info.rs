@@ -13,7 +13,7 @@ use solana_rpc_client_api::response::Response as RpcResponse;
 
 use crate::error::RpcError;
 use crate::http::CloudbreakRpcState;
-use crate::methods::processed;
+use crate::methods::processed::{self, AccountsAtSlot};
 use crate::methods::version::response_context;
 use crate::metrics;
 use crate::utils::encoding::check_account_data_len_for_encoding;
@@ -41,16 +41,6 @@ pub async fn get_account_info(
         processed::connection(state, &mut conn).await?;
     }
 
-    let (latest_slot, block_time) = read.slot_and_block_time(state, Some(&mut conn)).await?;
-
-    if let Some(min_context_slot) = config.min_context_slot
-        && latest_slot < min_context_slot
-    {
-        return Err(RpcError::MinContextSlotNotReached {
-            context_slot: latest_slot,
-        });
-    }
-
     let encoding = config.encoding.unwrap_or(UiAccountEncoding::Binary);
     let data_slice = config.data_slice;
     let with_mint = encoding == UiAccountEncoding::JsonParsed;
@@ -62,17 +52,28 @@ pub async fn get_account_info(
         include_str!("../db/getAccountInfo.sql")
     };
 
-    let accounts = processed::read_accounts(
+    let AccountsAtSlot {
+        accounts,
+        slot: latest_slot,
+        block_time,
+    } = processed::read_accounts(
         state,
         &mut conn,
-        &read,
+        read,
         std::slice::from_ref(&pubkey),
         sql_template,
-        latest_slot,
         with_mint,
         "getAccountInfo",
     )
     .await?;
+
+    if let Some(min_context_slot) = config.min_context_slot
+        && latest_slot < min_context_slot
+    {
+        return Err(RpcError::MinContextSlotNotReached {
+            context_slot: latest_slot,
+        });
+    }
 
     let Some(account) = accounts.into_iter().next().flatten() else {
         // No account for this pubkey (absent, or its newest version is closed). Account not found.

@@ -13,7 +13,7 @@ use solana_rpc_client_api::response::Response as RpcResponse;
 
 use crate::error::RpcError;
 use crate::http::CloudbreakRpcState;
-use crate::methods::processed;
+use crate::methods::processed::{self, AccountsAtSlot};
 use crate::methods::version::response_context;
 use crate::metrics;
 use crate::utils::encoding::check_account_data_len_for_encoding;
@@ -53,20 +53,10 @@ pub async fn get_multiple_accounts(
     }
     let read = processed::read(state, config.commitment, "getMultipleAccounts")?;
 
-    let (latest_slot, block_time) = read
-        .slot_and_block_time(state, (!parsed_pubkeys.is_empty()).then_some(&mut conn))
-        .await?;
-
-    if let Some(min_context_slot) = config.min_context_slot
-        && latest_slot < min_context_slot
-    {
-        return Err(RpcError::MinContextSlotNotReached {
-            context_slot: latest_slot,
-        });
-    }
-
     // Short-circuit for an empty input list, return `value: []` without touching the DB.
     if parsed_pubkeys.is_empty() {
+        let (latest_slot, _) = read.slot_and_block_time(state, None).await?;
+        check_min_context_slot(config.min_context_slot, latest_slot)?;
         return Ok(RpcResponse {
             context: response_context(latest_slot),
             value: vec![],
@@ -85,17 +75,21 @@ pub async fn get_multiple_accounts(
 
     // One entry per input pubkey, in order. None = the account does not exist
     // (or its latest version is closed).
-    let accounts = processed::read_accounts(
+    let AccountsAtSlot {
+        accounts,
+        slot: latest_slot,
+        block_time,
+    } = processed::read_accounts(
         state,
         &mut conn,
-        &read,
+        read,
         &parsed_pubkeys,
         sql_template,
-        latest_slot,
         with_mint,
         "getMultipleAccounts",
     )
     .await?;
+    check_min_context_slot(config.min_context_slot, latest_slot)?;
 
     let mut result: Vec<Option<UiAccount>> = Vec::with_capacity(parsed_pubkeys.len());
 
@@ -156,4 +150,13 @@ pub async fn get_multiple_accounts(
         context: response_context(latest_slot),
         value: result,
     })
+}
+
+fn check_min_context_slot(min_context_slot: Option<u64>, slot: u64) -> Result<(), RpcError> {
+    match min_context_slot {
+        Some(min_context_slot) if slot < min_context_slot => {
+            Err(RpcError::MinContextSlotNotReached { context_slot: slot })
+        }
+        _ => Ok(()),
+    }
 }

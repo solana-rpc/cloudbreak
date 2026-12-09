@@ -18,7 +18,8 @@ use agave_feature_set::FeatureSet;
 use cloudbreak_core::modules::mint_cache::MintCache;
 use cloudbreak_core::modules::processed::ProcessedAccounts;
 use cloudbreak_core::{
-    AccountSelectorConfig, MethodSection, ProcessedCommitmentBehavior, UnhealthyResponseBehavior,
+    AccountSelectorConfig, CleanupHorizonMode, MethodSection, ProcessedCommitmentBehavior,
+    UnhealthyResponseBehavior,
 };
 use cloudbreak_entity::slots;
 use hyper::StatusCode;
@@ -112,6 +113,7 @@ pub struct CloudbreakRpcState {
     pub request_timeout: Duration,
     pub processed_commitment: ProcessedCommitmentBehavior,
     pub unhealthy_response: UnhealthyResponseBehavior,
+    pub cleanup_horizon: CleanupHorizonMode,
     pub gpa_processor: GpaProcessor,
     pub genesis_hash: String,
     pub vote_accounts_supported: bool,
@@ -149,6 +151,7 @@ impl CloudbreakRpcState {
         request_timeout: Duration,
         processed_commitment: ProcessedCommitmentBehavior,
         unhealthy_response: UnhealthyResponseBehavior,
+        cleanup_horizon: CleanupHorizonMode,
         gpa_processor: GpaProcessor,
         genesis_hash: String,
         vote_accounts_supported: bool,
@@ -174,6 +177,7 @@ impl CloudbreakRpcState {
             request_timeout,
             processed_commitment,
             unhealthy_response,
+            cleanup_horizon,
             gpa_processor,
             genesis_hash,
             vote_accounts_supported,

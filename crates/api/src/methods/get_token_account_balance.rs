@@ -11,7 +11,7 @@ use solana_rpc_client_api::response::Response as RpcResponse;
 
 use crate::error::RpcError;
 use crate::http::CloudbreakRpcState;
-use crate::methods::processed;
+use crate::methods::processed::{self, AccountsAtSlot};
 use crate::methods::version::response_context;
 use crate::metrics;
 use cloudbreak_core::utils::token::{MintState, is_token_program};
@@ -33,17 +33,18 @@ pub async fn get_token_account_balance(
     processed::connection(state, &mut conn).await?;
     let read = processed::read(state, commitment, "getTokenAccountBalance")?;
 
-    let (latest_slot, block_time) = read.slot_and_block_time(state, Some(&mut conn)).await?;
-
     // The mint JOIN supplies the mint data the balance needs.
     let sql_template = include_str!("../db/getAccountInfoWithMintData.sql");
-    let accounts = processed::read_accounts(
+    let AccountsAtSlot {
+        accounts,
+        slot: latest_slot,
+        block_time,
+    } = processed::read_accounts(
         state,
         &mut conn,
-        &read,
+        read,
         std::slice::from_ref(&pubkey),
         sql_template,
-        latest_slot,
         true,
         "getTokenAccountBalance",
     )

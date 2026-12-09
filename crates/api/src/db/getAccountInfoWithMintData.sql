@@ -117,7 +117,10 @@ mint AS (
     WHERE lamports > 0
 )
 
+-- Always at least one row: `cleanup_horizon` carries h for the horizon check, and a row with a
+-- NULL pubkey stands for no live account.
 SELECT
+    cleanup_horizon.h AS cleanup_horizon,
     latest_account.pubkey,
     latest_account.owner,
     latest_account.lamports,
@@ -126,6 +129,8 @@ SELECT
     latest_account.rent_epoch,
     latest_account.data,
     mint.mint_data
-FROM latest_account
-LEFT JOIN mint ON latest_account.token_mint = mint.pubkey
-WHERE latest_account.lamports > 0;
+FROM cleanup_horizon
+LEFT JOIN (
+    latest_account
+    LEFT JOIN mint ON latest_account.token_mint = mint.pubkey
+) ON latest_account.lamports > 0;

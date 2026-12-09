@@ -69,7 +69,11 @@ pub async fn get_token_largest_accounts(
         RpcError::InternalError
     })?;
 
-    let Some(mint_row) = mint_rows.first() else {
+    // The row with a NULL pubkey only carries the cleanup horizon.
+    let live_row = mint_rows
+        .iter()
+        .find(|row| matches!(row.try_get::<Option<Vec<u8>>, _>("pubkey"), Ok(Some(_))));
+    let Some(mint_row) = live_row else {
         return Err(RpcError::MintDataNotFound {
             mint: pubkey.to_string(),
         });

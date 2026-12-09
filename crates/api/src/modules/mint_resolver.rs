@@ -168,6 +168,10 @@ impl MintResolver {
 
         let mut mints = inner.mints.lock().expect("mint resolver mutex poisoned");
         for row in rows {
+            // The row with a NULL pubkey only carries the cleanup horizon.
+            if !matches!(row.try_get::<Option<Vec<u8>>, _>("pubkey"), Ok(Some(_))) {
+                continue;
+            }
             // `raw_sql` returns text-format columns, which sqlx cannot decode into `&[u8]`.
             let (Ok(pubkey), Ok(owner), Ok(data)) = (
                 row.try_get::<[u8; 32], _>("pubkey"),

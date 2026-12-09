@@ -84,6 +84,15 @@ span-filter = [
 #    with per-item JSON-RPC errors.)
 # unhealthy-response = "json-rpc-error"
 
+# How reads check the indexer's cleanup horizon, the newest finalized slot whose older account
+# versions the cleanup may have deleted. A read whose horizon is above its slot bound can miss a
+# live account.
+# "off" — no check, and multi-statement reads run without a repeatable-read transaction.
+# "observe" (default) — check and count in cloudbreak_api_horizon_checks_total, answer as "off".
+# "enforce" — wait up to 1 s for the bound to reach the horizon and read once more. If the
+#   horizon is still above the bound, answer as an unhealthy node (see unhealthy-response).
+# cleanup-horizon = "observe"
+
 # Serves getSupply from the supply ring the indexer maintains. Set it together
 # with the indexer's [supply] section; a disabled node answers getSupply with
 # method-not-found.

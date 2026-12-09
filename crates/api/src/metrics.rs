@@ -463,6 +463,48 @@ pub static CLOUDBREAK_GPA_CACHE_FEED_BLOCKS: LazyLock<IntGaugeVec> = LazyLock::n
 
 /// Microseconds from the `slots_notify` trigger to the slot syncronizer applying the row, by
 /// `commitment`. Wall clocks: with the API on another node than Postgres it includes their offset.
+/// Reads checked against the cleanup horizon, by `method` and `result`: `ok`, `retried_ok` after
+/// one wait, or `unavailable`. In `observe` mode the result is what `enforce` would have done.
+pub static CLOUDBREAK_API_HORIZON_CHECKS_TOTAL: LazyLock<IntCounterVec> = LazyLock::new(|| {
+    IntCounterVec::new(
+        Opts::new(
+            "cloudbreak_api_horizon_checks_total",
+            "Reads checked against the cleanup horizon, labelled by method and result",
+        ),
+        &["method", "result"],
+    )
+    .unwrap()
+});
+
+/// Microseconds a read whose horizon was above its bound waited for the slot syncronizer to reach
+/// the horizon. A wait that hits the limit records the limit.
+pub static CLOUDBREAK_API_HORIZON_WAIT_US: LazyLock<Histogram> = LazyLock::new(|| {
+    Histogram::with_opts(
+        HistogramOpts::new(
+            "cloudbreak_api_horizon_wait_us",
+            "Microseconds a read waited for the slot syncronizer to reach the cleanup horizon",
+        )
+        .buckets(vec![
+            0.0,
+            100.0,
+            500.0,
+            1_000.0,
+            2_500.0,
+            5_000.0,
+            10_000.0,
+            25_000.0,
+            50_000.0,
+            100_000.0,
+            200_000.0,
+            400_000.0,
+            600_000.0,
+            800_000.0,
+            1_000_000.0,
+        ]),
+    )
+    .unwrap()
+});
+
 pub static CLOUDBREAK_API_SLOT_NOTIFY_DELAY_US: LazyLock<HistogramVec> = LazyLock::new(|| {
     HistogramVec::new(
         HistogramOpts::new(
@@ -579,6 +621,8 @@ pub fn setup_metrics(config: &ApiConfig) -> anyhow::Result<()> {
         register!(CLOUDBREAK_API_BATCH_REQUESTS);
         register!(CLOUDBREAK_API_DB_POOL_CONNECTIONS);
         register!(CLOUDBREAK_API_DB_ACQUIRE_US);
+        register!(CLOUDBREAK_API_HORIZON_CHECKS_TOTAL);
+        register!(CLOUDBREAK_API_HORIZON_WAIT_US);
         register!(CLOUDBREAK_GPA_CACHE_SIZE_BYTES);
         register!(CLOUDBREAK_GPA_CACHE_MAX_BYTES);
         register!(CLOUDBREAK_GPA_CACHE_EVICTIONS_TOTAL);
