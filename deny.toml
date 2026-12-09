@@ -5,12 +5,10 @@ all-features = true
 
 [advisories]
 # No patched version exists for any of these. Recheck on every Agave upgrade.
+# Every id here must also be in osv-scanner.toml (scripts/test_advisory_ignores.py checks it).
 ignore = [
-  # Agave crates pin ed25519-dalek 1.x and curve25519-dalek 3.x/4.x.
-  { id = "RUSTSEC-2022-0093", reason = "ed25519-dalek 1.0.1 via Agave; we only verify signatures" },
-  { id = "RUSTSEC-2024-0344", reason = "curve25519-dalek 3.2.0 via Agave" },
+  # Pinned by Agave crates.
   { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek AVX-512 backend builds on nightly only; toolchain is stable" },
-  { id = "RUSTSEC-2026-0387", reason = "crypto-bigint 0.5 via k256 in Agave; no constant-time secrets handled here" },
   { id = "RUSTSEC-2025-0141", reason = "bincode 1.x is unmaintained; Agave's wire format needs it" },
   # Unmaintained, no replacement chosen yet.
   { id = "RUSTSEC-2025-0052", reason = "async-std only runs the migration CLI main; move it to tokio" },
