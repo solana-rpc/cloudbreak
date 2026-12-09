@@ -82,8 +82,10 @@ pub struct SlotRow {
     pub health: bool,
     /// Set on the confirmed row only.
     pub blockhash: Option<String>,
-    /// Postgres wall clock in unix microseconds when the trigger ran.
-    pub written_at_us: i64,
+    /// Postgres wall clock in unix microseconds when the trigger ran. Absent from triggers
+    /// created before this field existed.
+    #[serde(default)]
+    pub written_at_us: Option<i64>,
 }
 
 /// Starts the slot syncronizer, or returns `None` when `[slot-syncronizer]` is disabled.
@@ -189,9 +191,12 @@ async fn run(
     }
 }
 
-/// Records the time from the trigger's `written_at_us` until the row is applied. A negative delay
-/// (a clock step) is not recorded.
+/// Records the time from the trigger's `written_at_us` until the row is applied. A missing
+/// timestamp or a negative delay (a clock step) is not recorded.
 fn record_notify_delay(row: &SlotRow) {
+    let Some(written_at_us) = row.written_at_us else {
+        return;
+    };
     let commitment = if row.commitment == COMMITMENT_CONFIRMED {
         "confirmed"
     } else {
@@ -201,7 +206,7 @@ fn record_notify_delay(row: &SlotRow) {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_micros() as i64;
-    let delay_us = now_us - row.written_at_us;
+    let delay_us = now_us - written_at_us;
     if delay_us >= 0 {
         metrics::CLOUDBREAK_API_SLOT_NOTIFY_DELAY_US
             .with_label_values(&[commitment])
@@ -281,7 +286,7 @@ mod tests {
             block_time: slot * 10,
             health,
             blockhash: blockhash.map(str::to_string),
-            written_at_us: slot * 1_000,
+            written_at_us: Some(slot * 1_000),
         }
     }
 
@@ -301,6 +306,16 @@ mod tests {
         )
         .unwrap();
         assert_eq!(row, self::row(2, 90, false, None));
+    }
+
+    #[test]
+    fn payload_parses_without_written_at_us() {
+        let row: SlotRow = serde_json::from_str(
+            r#"{"commitment":1,"slot":100,"block_time":1000,"health":true,"blockhash":"abc"}"#,
+        )
+        .unwrap();
+        assert_eq!(row.written_at_us, None);
+        assert_eq!(row.slot, 100);
     }
 
     #[test]
