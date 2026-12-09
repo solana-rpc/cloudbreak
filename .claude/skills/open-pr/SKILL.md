@@ -1,6 +1,6 @@
 ---
 name: open-pr
-description: Open or update a pull request in the cloudbreak repo — title, operator label, PR template sections, changelog line and upgrade notes. Use whenever you prepare a PR, write its description, or a PR check fails.
+description: Open or update a pull request in the cloudbreak repo — title, operator label, PR template sections, changelog line, upgrade notes and the integration-test report. Use whenever you prepare a PR, write its description, or a PR check fails.
 ---
 
 # Open a PR

@@ -50,7 +50,8 @@ Step by step: [docs/agents/open-a-pr.md](docs/agents/open-a-pr.md). Examples: [d
 - **Description.** Fill every section of the PR template.
 - **Operator label.** Add exactly one: `operator:none` (nothing to deploy, for example CI or docs), `operator:restart-api` (only the API changes) or `operator:reindex` (the indexer restarts, which means a new snapshot and a reindex). Anything other than `operator:none` needs upgrade notes.
 - **Config changes.** Show the TOML before and after in the upgrade notes, and update the `example.*.toml` files. A test parses every example config.
-- **Check.** The `PR check` job verifies the operator label and the template sections. Run it before you push with `just pr-check <PR number>`.
+- **Integration tests.** A PR that changes code under `crates/` carries the integration-test report of its head commit in `## Testing`. The reviewer decides if the run fits the change. Details: [docs/agents/open-a-pr.md](docs/agents/open-a-pr.md#integration-test-report).
+- **Check.** The `PR check` job verifies the operator label, the template sections and the integration-test report. Run it before you push with `just pr-check <PR number>`.
 - **Reminders.** A `reminders` check adds warnings when your PR touches config, migrations, RPC methods, the indexer or metrics. It never fails; read the warnings.
 - **Merge.** One approving review and all required checks. PRs are squash-merged, so the PR title becomes the commit on `main`.
 - **Forks.** CI on a PR from a fork starts after a maintainer approves the run.

@@ -14,4 +14,4 @@
 
 ## Testing
 
-<!-- What you ran. If the PR touches code under crates/, attach the integration-test summary. -->
+<!-- What you ran. If the PR touches code under crates/, paste report.md from the integration tests of the head commit (docs/agents/open-a-pr.md). -->
