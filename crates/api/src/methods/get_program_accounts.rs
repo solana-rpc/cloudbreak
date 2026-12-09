@@ -13,6 +13,7 @@ use crate::metrics;
 use crate::metrics::GpaMetricsData;
 use crate::modules::big_mint_scans::BigMintScan;
 use crate::modules::cache::{FedAccounts, GpaProcessor, KeyedRpcAccount, MaybeJsonAccount};
+use crate::modules::cleanup_horizon::SlotSnapshot;
 use crate::modules::mint_resolver::MintResolver;
 use crate::utils::encoding::check_account_data_len_for_encoding;
 use crate::utils::row_account::RowAccount;
@@ -23,8 +24,8 @@ use cloudbreak_core::modules::rpc_filter_type::{
 };
 use futures::{Stream, StreamExt};
 use rust_decimal::prelude::ToPrimitive;
+use sea_orm::sqlx::Row;
 use sea_orm::sqlx::postgres::PgRow;
-use sea_orm::sqlx::{PgConnection, Postgres, Row, pool::PoolConnection};
 use solana_account_decoder::parse_account_data::AccountAdditionalDataV3;
 use solana_account_decoder::{UiAccountEncoding, UiDataSliceConfig, encode_ui_account};
 use solana_commitment_config::CommitmentLevel;
@@ -48,6 +49,7 @@ pub struct GpaStreamingResponse {
 
 /// `label` is the metric label: `gpa`, or the method served as a gPA (`gtabo`, `gtabd`,
 /// `gtabm`). `mint_resolver` encodes token-program `jsonParsed` accounts with their mints.
+/// `snapshot` is the caller's when it already read in it, such as the mint of a gTABO.
 #[tracing::instrument(name = "gpa_rpc", skip_all, fields(program = %program))]
 pub async fn get_program_accounts(
     state: &CloudbreakRpcState,
@@ -55,6 +57,7 @@ pub async fn get_program_accounts(
     config: Option<RpcProgramAccountsConfig>,
     label: &str,
     mint_resolver: MintResolver,
+    snapshot: Option<SlotSnapshot>,
 ) -> Result<GpaStreamingResponse, RpcError> {
     let _guard = metrics::InFlightRequestGuard::new("gpa");
 
@@ -87,7 +90,10 @@ pub async fn get_program_accounts(
         .transpose()?
         .unwrap_or(CommitmentLevel::Finalized);
 
-    let (latest_slot, block_time) = state.latest_slot_and_block_time(commitment).await?;
+    let (latest_slot, block_time) = match &snapshot {
+        Some(snapshot) => (snapshot.slot, snapshot.block_time),
+        None => state.latest_slot_and_block_time(commitment).await?,
+    };
 
     if let Some(min_context_slot) = config.account_config.min_context_slot
         && latest_slot < min_context_slot
@@ -104,7 +110,7 @@ pub async fn get_program_accounts(
 
     // A query the gRPC feed keeps current is answered from memory, without Postgres.
     if let Some((slot, accounts)) = state.gpa_processor.fed_query(program, &config, latest_slot) {
-        mint_resolver.set_slot(latest_slot, block_time);
+        mint_resolver.set_slot(latest_slot, block_time, None);
         return Ok(GpaStreamingResponse {
             context_slot: context_slot.map(|_| slot),
             accounts_stream: fed_accounts_stream(accounts, state.gpa_stream_batch_size),
@@ -116,12 +122,25 @@ pub async fn get_program_accounts(
     }
 
     // Acquire before the bound is read: no await then falls between the bound and the query.
-    let mut db =
-        GpaDbConnection::acquire(state, &program, config.filters.as_deref().unwrap_or(&[])).await?;
-    let (latest_slot, block_time) = state
-        .latest_slot_and_block_time_on(commitment, db.connection())
-        .await?;
-    mint_resolver.set_slot(latest_slot, block_time);
+    let db = match snapshot {
+        Some(snapshot) => GpaDbConnection {
+            snapshot,
+            _big_mint_scan: None,
+        },
+        None => {
+            GpaDbConnection::open(
+                state,
+                method_name(label),
+                commitment,
+                &program,
+                config.filters.as_deref().unwrap_or(&[]),
+                mint_resolver.is_enabled(),
+            )
+            .await?
+        }
+    };
+    let (latest_slot, block_time) = (db.snapshot.slot, db.snapshot.block_time);
+    mint_resolver.set_slot(latest_slot, block_time, db.snapshot.exported.clone());
     let context_slot = context_slot.map(|_| latest_slot);
 
     let mut request_processor = state
@@ -140,6 +159,7 @@ pub async fn get_program_accounts(
         },
         db,
         &mut request_processor,
+        mint_resolver.clone(),
     );
 
     // Encoding phase
@@ -170,51 +190,61 @@ pub struct GpaDbQueryInput {
     pub metrics_data: GpaMetricsData,
 }
 
-/// The connection a gPA query runs on: a pooled one, or the transaction of a big mint scan.
-enum GpaDbConnection {
-    Pool(PoolConnection<Postgres>),
-    BigMintScan(BigMintScan),
+/// The snapshot a gPA query runs in, and the permit of a big mint scan.
+struct GpaDbConnection {
+    snapshot: SlotSnapshot,
+    _big_mint_scan: Option<BigMintScan>,
 }
 
 impl GpaDbConnection {
-    /// Waits for a big mint scan permit and opens its transaction, or acquires a pooled
-    /// connection, under the API query timeout.
-    async fn acquire(
+    /// Waits for a big mint scan permit under the API query timeout, then opens the snapshot with
+    /// the scan's planner settings. `export` shares the snapshot with the mint resolver.
+    async fn open(
         state: &CloudbreakRpcState,
+        method: &'static str,
+        commitment: CommitmentLevel,
         program: &Pubkey,
         filters: &[RpcFilterType],
+        export: bool,
     ) -> Result<Self, RpcError> {
-        let pool = state.database.get_postgres_connection_pool();
-        let acquire = async {
-            match state.big_mint_scans.begin(pool, program, filters).await? {
-                Some(big_mint_scan) => Ok(Self::BigMintScan(big_mint_scan)),
-                None => pool.acquire().await.map(Self::Pool),
-            }
+        let big_mint_scan = timeout(
+            state.queries_timeout,
+            state.big_mint_scans.begin(program, filters),
+        )
+        .await
+        .map_err(|_elapsed| {
+            tracing::error!("gPA big mint scan permit timed out");
+            RpcError::InternalError
+        })?;
+        let settings = match big_mint_scan {
+            Some(_) => state.big_mint_scans.planner_settings(),
+            None => Vec::new(),
         };
-        timeout(state.queries_timeout, acquire)
-            .await
-            .map_err(|_elapsed| {
-                tracing::error!("gPA connection acquire timed out");
-                RpcError::InternalError
-            })?
-            .map_err(|e| {
-                tracing::error!("Database query error: {}", e);
-                RpcError::InternalError
-            })
-    }
-
-    fn connection(&mut self) -> &mut PgConnection {
-        match self {
-            Self::Pool(conn) => conn,
-            Self::BigMintScan(big_mint_scan) => big_mint_scan.connection(),
-        }
+        let snapshot = SlotSnapshot::open(state, method, commitment, &settings, export).await?;
+        Ok(Self {
+            snapshot,
+            _big_mint_scan: big_mint_scan,
+        })
     }
 }
 
+/// The JSON-RPC method of a gPA metric label, for the horizon metrics.
+fn method_name(label: &str) -> &'static str {
+    match label {
+        "gtabo" => "getTokenAccountsByOwner",
+        "gtabd" => "getTokenAccountsByDelegate",
+        "gtabm" => "getTokenAccountsByMint",
+        _ => "getProgramAccounts",
+    }
+}
+
+/// Reads the rows in the gPA snapshot and sends them in batches. A batch goes out with its mints
+/// resolved, so the mint lookups run while the snapshot they import is still open.
 fn gpa_db_query(
     input: GpaDbQueryInput,
     mut db: GpaDbConnection,
     gpa_processor: &mut GpaProcessor,
+    mint_resolver: MintResolver,
 ) -> UnboundedReceiver<Result<Vec<PgRow>, RpcError>> {
     // `load_sql` mutates the caller-owned processor
     let gpa_sql = gpa_processor.load_sql(&input);
@@ -245,7 +275,7 @@ fn gpa_db_query(
             let mut first_loop_iteration = true;
 
             // `db` must live until the last row: a big mint scan returns its permit on drop.
-            let mut rows = gpa_sql.query().fetch(db.connection());
+            let mut rows = gpa_sql.query().fetch(&mut *db.snapshot);
             let mut batch: Vec<PgRow> = Vec::with_capacity(gpa_stream_batch_size.unwrap_or(0));
 
             loop {
@@ -297,6 +327,10 @@ fn gpa_db_query(
                     && batch.len() >= batch_size
                 {
                     let to_send = std::mem::replace(&mut batch, Vec::with_capacity(batch_size));
+                    if let Err(e) = mint_resolver.resolve_mints(&to_send).await {
+                        let _ = tx.send(Err(e));
+                        return;
+                    }
                     if tx.send(Ok(to_send)).is_err() {
                         // Consumer side dropped
                         return;
@@ -305,7 +339,8 @@ fn gpa_db_query(
             }
 
             if !batch.is_empty() {
-                let _ = tx.send(Ok(batch));
+                let resolved = mint_resolver.resolve_mints(&batch).await;
+                let _ = tx.send(resolved.map(|()| batch));
             }
 
             if let Some(client) = &input.state.query_tracker_client {
@@ -340,6 +375,7 @@ fn gpa_db_query(
             }
             let _ = tx.send(Err(RpcError::InternalError));
         }
+        mint_resolver.close_snapshot().await;
     };
 
     // The row loop does not yield while rows keep arriving; on a blocking thread it cannot hold an async worker.
@@ -430,8 +466,6 @@ pub fn gpa_encoding_stream(input: GpaEncodingInput) -> EncodedAccountBatchStream
             } else {
                 batch
             };
-
-            mint_resolver.resolve_mints(&batch).await?;
 
             let encode_span_clone = encode_span.clone();
             let gpa_processor = gpa_processor.clone();

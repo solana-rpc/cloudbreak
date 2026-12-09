@@ -17,6 +17,7 @@ use crate::http::CloudbreakRpcState;
 use crate::methods::get_largest_accounts::fetch_largest_record;
 use crate::methods::resolve_commitment;
 use crate::methods::version::response_context;
+use crate::modules::cleanup_horizon::SlotSnapshot;
 use crate::{db_query, metrics};
 use cloudbreak_core::utils::token::{MintState, is_token_program};
 
@@ -39,11 +40,10 @@ pub async fn get_token_largest_accounts(
         .transpose()?
         .unwrap_or(CommitmentLevel::Finalized);
 
-    // Acquire before the bound is read: no await then falls between the bound and the query.
-    let mut conn = state.acquire().await?;
-    let (latest_slot, block_time) = state
-        .latest_slot_and_block_time_on(commitment, &mut conn)
-        .await?;
+    // The mint and its largest accounts read in one snapshot at one bound.
+    let mut conn =
+        SlotSnapshot::open(state, "getTokenLargestAccounts", commitment, &[], false).await?;
+    let (latest_slot, block_time) = (conn.slot, conn.block_time);
 
     let mint_sql = include_str!("../db/getAccountInfo.sql");
     let mint_hex = format!("'\\x{}'::bytea", hex::encode(pubkey.as_ref()));

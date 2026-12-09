@@ -340,6 +340,7 @@ async fn process_single_request(
                 config,
                 "gpa",
                 mint_resolver,
+                None,
             )
             .await
             {

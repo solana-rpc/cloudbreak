@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use agave_feature_set::{FEATURE_NAMES, FeatureSet};
 use base64::Engine as _;
 use rust_decimal::prelude::ToPrimitive;
-use sea_orm::sqlx::{self, Row};
+use sea_orm::sqlx::{self, Executor, PgConnection, Row};
 use solana_account::{AccountSharedData, ReadableAccount};
 use solana_account_decoder::parse_account_data::AccountAdditionalDataV3;
 use solana_account_decoder::{UiAccountEncoding, encode_ui_account};
@@ -69,6 +69,7 @@ use crate::db_query;
 use crate::error::RpcError;
 use crate::http::{CachedFeatureSet, CloudbreakRpcState};
 use crate::methods::version::response_context;
+use crate::modules::cleanup_horizon::SlotSnapshot;
 use cloudbreak_core::utils::token::{MintState, is_token_program};
 
 /// Default cluster lamports-per-signature
@@ -143,9 +144,11 @@ pub async fn simulate_transaction(
 
     let original_blockhash = *versioned_tx.message.recent_blockhash();
 
-    let (slot, block_time) = resolve_slot(state, &config).await?;
+    // Every read of the simulation runs in this one snapshot at one bound.
+    let mut snapshot = open_snapshot(state, &config).await?;
+    let (slot, block_time) = (snapshot.slot, snapshot.block_time);
 
-    let tip = latest_blockhash(state, slot).await?;
+    let tip = latest_blockhash(state, &mut snapshot, slot).await?;
     let replacement_blockhash = if config.replace_recent_blockhash {
         let (hash, block_height) = tip.ok_or(RpcError::InternalError)?;
         versioned_tx
@@ -173,7 +176,7 @@ pub async fn simulate_transaction(
         .iter()
         .map(|l| l.account_key)
         .collect();
-    let tables = fetch_lookup_tables(state, slot, &table_keys).await?;
+    let tables = fetch_lookup_tables(state, &mut snapshot, slot, &table_keys).await?;
     let address_loader = SimulationAddressLoader::new(tables);
 
     let loaded_addresses = address_loader
@@ -189,7 +192,10 @@ pub async fn simulate_transaction(
         });
 
     // Real cluster feature set, not all_enabled(): the latter enables gates mainnet hasn't (e.g. direct mapping) and diverges from mainnet.
-    let feature_set = active_feature_set(state, slot).await?.as_ref().clone();
+    let feature_set = active_feature_set(state, &mut snapshot, slot)
+        .await?
+        .as_ref()
+        .clone();
 
     let mut reserved = agave_reserved_account_keys::ReservedAccountKeys::default();
     reserved.update_active_set(&feature_set);
@@ -225,11 +231,11 @@ pub async fn simulate_transaction(
         .collect();
     account_keys.extend(sysvar_account_ids());
     account_keys.extend(requested_addresses.iter().copied());
-    let mut fetched = fetch_accounts(state, slot, &account_keys).await?;
+    let mut fetched = fetch_accounts(state, &mut snapshot, slot, &account_keys).await?;
 
     let programdata_keys = programdata_addresses(&fetched);
     if !programdata_keys.is_empty() {
-        fetched.extend(fetch_accounts(state, slot, &programdata_keys).await?);
+        fetched.extend(fetch_accounts(state, &mut snapshot, slot, &programdata_keys).await?);
     }
 
     let fallback_accounts: HashMap<Pubkey, (AccountSharedData, Slot)> = requested_addresses
@@ -243,7 +249,7 @@ pub async fn simulate_transaction(
     let mint_accounts: HashMap<Pubkey, AccountSharedData> = if mint_keys.is_empty() {
         HashMap::new()
     } else {
-        fetch_accounts(state, slot, &mint_keys)
+        fetch_accounts(state, &mut snapshot, slot, &mint_keys)
             .await?
             .into_iter()
             .map(|(key, (account, _))| (key, account))
@@ -252,7 +258,9 @@ pub async fn simulate_transaction(
 
     let nonce = resolve_nonce(&sanitized_tx, &fetched);
     let blockhash_recent = config.replace_recent_blockhash
-        || blockhash_is_recent(state, slot, &original_blockhash.to_string()).await?;
+        || blockhash_is_recent(state, &mut snapshot, slot, &original_blockhash.to_string()).await?;
+    // The reads are done: the connection goes back before the simulation runs.
+    drop(snapshot);
     let (nonce_address, blockhash_lamports_per_signature, runnable) = if blockhash_recent {
         (None, LAMPORTS_PER_SIGNATURE, true)
     } else if let Some((address, lamports_per_signature)) = nonce {
@@ -345,6 +353,7 @@ const FEATURE_PROGRAM_ID: [u8; 32] = [
 // Mirrors Bank::compute_active_feature_set; requires the full unfiltered index.
 async fn active_feature_set(
     state: &CloudbreakRpcState,
+    conn: &mut PgConnection,
     slot: Slot,
 ) -> Result<Arc<FeatureSet>, RpcError> {
     // Scoped so the read guard is dropped before the await below.
@@ -357,7 +366,7 @@ async fn active_feature_set(
         }
     }
 
-    let feature_set = Arc::new(build_active_feature_set(state, slot).await?);
+    let feature_set = Arc::new(build_active_feature_set(state, conn, slot).await?);
     *state.feature_set_cache.write().unwrap() = Some(CachedFeatureSet {
         set: feature_set.clone(),
         built_at: Instant::now(),
@@ -367,10 +376,11 @@ async fn active_feature_set(
 
 async fn build_active_feature_set(
     state: &CloudbreakRpcState,
+    conn: &mut PgConnection,
     slot: Slot,
 ) -> Result<FeatureSet, RpcError> {
     let feature_ids: Vec<Pubkey> = FEATURE_NAMES.keys().copied().collect();
-    let accounts = fetch_accounts(state, slot, &feature_ids).await?;
+    let accounts = fetch_accounts(state, conn, slot, &feature_ids).await?;
 
     let mut feature_set = FeatureSet::default();
     for (feature_id, (account, _account_slot)) in &accounts {
@@ -394,35 +404,37 @@ fn parse_feature_activated_at(data: &[u8]) -> Option<u64> {
     Some(u64::from_le_bytes(data[1..9].try_into().ok()?))
 }
 
-/// Returns the slot to simulate against and its block time. The block time feeds
-/// the interest-bearing and scaled-UI mint extensions when encoding jsonParsed.
-async fn resolve_slot(
+/// Opens the snapshot at the slot to simulate against. Its block time feeds the
+/// interest-bearing and scaled-UI mint extensions when encoding jsonParsed.
+async fn open_snapshot(
     state: &CloudbreakRpcState,
     config: &RpcSimulateTransactionConfig,
-) -> Result<(u64, i64), RpcError> {
+) -> Result<SlotSnapshot, RpcError> {
     let commitment = config
         .commitment
         .map(|c| crate::methods::resolve_commitment(c.commitment, state.processed_commitment))
         .transpose()?
         .unwrap_or(CommitmentLevel::Finalized);
 
-    let (slot, block_time) = state.latest_slot_and_block_time(commitment).await?;
+    let snapshot = SlotSnapshot::open(state, "simulateTransaction", commitment, &[], false).await?;
 
     if let Some(min_context_slot) = config.min_context_slot
-        && slot < min_context_slot
+        && snapshot.slot < min_context_slot
     {
-        return Err(RpcError::MinContextSlotNotReached { context_slot: slot });
+        return Err(RpcError::MinContextSlotNotReached {
+            context_slot: snapshot.slot,
+        });
     }
 
-    Ok((slot, block_time))
+    Ok(snapshot)
 }
 
 async fn blockhash_is_recent(
     state: &CloudbreakRpcState,
+    conn: &mut PgConnection,
     slot: Slot,
     blockhash: &str,
 ) -> Result<bool, RpcError> {
-    let pool = state.database.get_postgres_connection_pool();
     timeout(state.queries_timeout, async {
         sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS(SELECT 1 FROM \
@@ -433,7 +445,7 @@ async fn blockhash_is_recent(
         .bind(slot as i64)
         .bind(MAX_PROCESSING_AGE as i64)
         .bind(blockhash)
-        .fetch_one(pool)
+        .fetch_one(conn)
         .await
     })
     .await
@@ -449,16 +461,16 @@ async fn blockhash_is_recent(
 
 async fn latest_blockhash(
     state: &CloudbreakRpcState,
+    conn: &mut PgConnection,
     slot: Slot,
 ) -> Result<Option<(Hash, u64)>, RpcError> {
-    let pool = state.database.get_postgres_connection_pool();
     let row = timeout(state.queries_timeout, async {
         sqlx::query(
             "SELECT blockhash, COALESCE(block_height, slot) AS height \
              FROM recent_blockhashes WHERE slot <= $1 ORDER BY slot DESC LIMIT 1",
         )
         .bind(slot as i64)
-        .fetch_optional(pool)
+        .fetch_optional(conn)
         .await
     })
     .await
@@ -1020,6 +1032,7 @@ impl AddressLoader for SimulationAddressLoader {
 
 async fn fetch_accounts(
     state: &CloudbreakRpcState,
+    conn: &mut PgConnection,
     slot_bound: u64,
     keys: &[Pubkey],
 ) -> Result<HashMap<Pubkey, (AccountSharedData, Slot)>, RpcError> {
@@ -1043,10 +1056,9 @@ async fn fetch_accounts(
     let sql = sql.replace("$2", &slot_bound.to_string());
     let sql = db_query::add_trace_traceparent_to_query(&sql);
 
-    let pool = state.database.get_postgres_connection_pool();
     let rows = timeout(state.queries_timeout, async {
         let span = tracing::info_span!("simtx_accounts_db");
-        sqlx::raw_sql(&sql).fetch_all(pool).instrument(span).await
+        conn.fetch_all(sqlx::raw_sql(&sql)).instrument(span).await
     })
     .await
     .map_err(|_elapsed| {
@@ -1097,10 +1109,11 @@ async fn fetch_accounts(
 /// Fetch the lookup-table accounts and decode each into its ordered address list.
 async fn fetch_lookup_tables(
     state: &CloudbreakRpcState,
+    conn: &mut PgConnection,
     slot_bound: u64,
     table_keys: &[Pubkey],
 ) -> Result<HashMap<Pubkey, Vec<Pubkey>>, RpcError> {
-    let accounts = fetch_accounts(state, slot_bound, table_keys).await?;
+    let accounts = fetch_accounts(state, conn, slot_bound, table_keys).await?;
     let mut tables = HashMap::with_capacity(accounts.len());
     for (key, (account, _)) in &accounts {
         let table = AddressLookupTable::deserialize(account.data()).map_err(|e| {

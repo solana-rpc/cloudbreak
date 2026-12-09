@@ -15,8 +15,6 @@ use cloudbreak_core::utils::token::{
     TOKEN_ACCOUNT_DELEGATE_OFFSET, TOKEN_ACCOUNT_MINT_OFFSET, TOKEN_ACCOUNT_OWNER_OFFSET,
     is_token_program,
 };
-use sea_orm::sqlx::postgres::{PgConnection, PgPool};
-use sea_orm::sqlx::{self, Postgres, Transaction};
 use solana_pubkey::Pubkey;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
@@ -81,28 +79,18 @@ impl BigMintScans {
         inner.mints.contains(&mint) && !has_owner && key_at(TOKEN_ACCOUNT_DELEGATE_OFFSET).is_none()
     }
 
-    /// Starts the DB phase of a request. For a big scan it waits for a permit, then opens the
-    /// transaction that carries the planner settings. `None` for every other request.
-    pub async fn begin(
-        &self,
-        pool: &PgPool,
-        program: &Pubkey,
-        filters: &[RpcFilterType],
-    ) -> Result<Option<BigMintScan>, sqlx::Error> {
+    /// Starts the DB phase of a request. For a big scan it waits for a permit. The caller opens
+    /// the transaction with [`Self::planner_settings`]. `None` for every other request.
+    pub async fn begin(&self, program: &Pubkey, filters: &[RpcFilterType]) -> Option<BigMintScan> {
         if !self.is_big_scan(program, filters) {
-            return Ok(None);
+            return None;
         }
         let _permit = {
             let _waiting = InFlightRequestGuard::new("big_mint_scan_waiting");
             self.acquire().await
         };
         let _running = InFlightRequestGuard::new("big_mint_scan_running");
-        let transaction = begin_with_settings(pool, self.planner_settings()).await?;
-        Ok(Some(BigMintScan {
-            transaction,
-            _running,
-            _permit,
-        }))
+        Some(BigMintScan { _running, _permit })
     }
 
     /// Waits for a `current_parallel` permit. The permit goes back on drop.
@@ -111,7 +99,7 @@ impl BigMintScans {
         inner.current_parallel.clone().acquire_owned().await.ok()
     }
 
-    /// `set_config` arguments for the transaction that runs a big scan.
+    /// `SET LOCAL` settings for the transaction that runs a big scan.
     pub fn planner_settings(&self) -> Vec<(&'static str, String)> {
         let Some(inner) = &self.0 else {
             return Vec::new();
@@ -127,36 +115,11 @@ impl BigMintScans {
     }
 }
 
-/// A running big scan: its permit, its gauge and the transaction that scopes the planner settings.
-/// Nothing commits: the query only reads and the drop rolls back. See `[big-mint-scans]` in README.
+/// A running big scan: its permit and its gauge. The gPA transaction scopes the planner settings,
+/// so they end with it. See `[big-mint-scans]` in README.
 pub struct BigMintScan {
-    transaction: Transaction<'static, Postgres>,
     _running: InFlightRequestGuard,
     _permit: Option<OwnedSemaphorePermit>,
-}
-
-impl BigMintScan {
-    /// The connection of the transaction that carries the planner settings.
-    pub fn connection(&mut self) -> &mut PgConnection {
-        &mut self.transaction
-    }
-}
-
-/// Opens a transaction and applies `settings` to it only (`set_config(.., true)` = `SET LOCAL`).
-/// They end with the transaction, so no other request on the pooled connection runs with them.
-async fn begin_with_settings(
-    pool: &PgPool,
-    settings: Vec<(&'static str, String)>,
-) -> Result<Transaction<'static, Postgres>, sqlx::Error> {
-    let mut transaction = pool.begin().await?;
-    for (name, value) in settings {
-        sqlx::query("SELECT set_config($1, $2, true)")
-            .bind(name)
-            .bind(value)
-            .execute(&mut *transaction)
-            .await?;
-    }
-    Ok(transaction)
 }
 
 #[cfg(test)]

@@ -16,7 +16,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use sea_orm::sqlx::{self, Row, postgres::PgRow};
+use sea_orm::sqlx::{self, Executor, PgConnection, Postgres, Row, Transaction, postgres::PgRow};
 use solana_account_decoder::UiAccountData;
 use solana_account_decoder::UiAccountEncoding;
 use solana_account_decoder::parse_account_data::AccountAdditionalDataV3;
@@ -29,6 +29,7 @@ use crate::db_query::{self, bytea_array_literal};
 use crate::error::RpcError;
 use crate::http::CloudbreakRpcState;
 use crate::modules::cache::MaybeJsonAccount;
+use crate::modules::cleanup_horizon::import_snapshot;
 use cloudbreak_core::utils::token::{MintState, is_token_program};
 
 /// The data column of the gPA SQL rows.
@@ -61,6 +62,10 @@ struct Inner {
     state: CloudbreakRpcState,
     /// The gPA slot and block time, set once by the gPA.
     at: OnceLock<(u64, i64)>,
+    /// The gPA's exported snapshot, set with the slot outside `cleanup-horizon = "off"`.
+    exported: OnceLock<String>,
+    /// The lookups' transaction in that snapshot, opened by the first Postgres lookup.
+    snapshot_conn: tokio::sync::Mutex<Option<Transaction<'static, Postgres>>>,
     /// Mints found so far. A mint that does not exist at the slot has no entry.
     mints: Mutex<HashMap<Pubkey, MintState>>,
     /// `None` while every account used an immutable mint and parsed.
@@ -91,6 +96,8 @@ impl MintResolver {
         Self(Some(Arc::new(Inner {
             state: state.clone(),
             at: OnceLock::new(),
+            exported: OnceLock::new(),
+            snapshot_conn: tokio::sync::Mutex::new(None),
             mints: Mutex::new(HashMap::new()),
             volatility: Mutex::new(None),
         })))
@@ -110,10 +117,26 @@ impl MintResolver {
         self
     }
 
+    /// True for a token-program `jsonParsed` gPA.
+    pub fn is_enabled(&self) -> bool {
+        self.0.is_some()
+    }
+
     /// The gPA slot: batch lookups read mints at it, configs are evaluated at its block time.
-    pub fn set_slot(&self, slot: u64, block_time: i64) {
+    /// With `exported`, the gPA snapshot, lookups read in that snapshot until [`Self::close_snapshot`].
+    pub fn set_slot(&self, slot: u64, block_time: i64, exported: Option<String>) {
         if let Some(inner) = &self.0 {
             let _ = inner.at.set((slot, block_time));
+            if let Some(exported) = exported {
+                let _ = inner.exported.set(exported);
+            }
+        }
+    }
+
+    /// Ends the lookups' transaction. The gPA calls it before its own snapshot ends.
+    pub async fn close_snapshot(&self) {
+        if let Some(inner) = &self.0 {
+            inner.snapshot_conn.lock().await.take();
         }
     }
 
@@ -150,21 +173,33 @@ impl MintResolver {
             .replace("$1", &bytea_array_literal(&new_mint_keys))
             .replace("$2", &slot.to_string());
         let sql = db_query::add_trace_traceparent_to_query(&sql);
-        let pool = inner.state.database.get_postgres_connection_pool();
         let span = tracing::info_span!("mint_db", mints = new_mint_keys.len());
-        let rows = timeout(
-            inner.state.queries_timeout,
-            sqlx::raw_sql(&sql).fetch_all(pool).instrument(span),
-        )
-        .await
-        .map_err(|_elapsed| {
-            tracing::error!("Mint lookup timed out");
-            RpcError::InternalError
-        })?
-        .map_err(|e| {
-            tracing::error!("Mint lookup query error: {e}");
-            RpcError::InternalError
-        })?;
+        let query_timeout = inner.state.queries_timeout;
+        let fetched = match inner.exported.get() {
+            Some(exported) => {
+                let mut conn = inner.snapshot_conn.lock().await;
+                if conn.is_none() {
+                    *conn = Some(import_snapshot(&inner.state, exported).await?);
+                }
+                let conn: &mut PgConnection = conn.as_mut().expect("snapshot opened above");
+                let rows = conn.fetch_all(sqlx::raw_sql(&sql)).instrument(span);
+                timeout(query_timeout, rows).await
+            }
+            None => {
+                let pool = inner.state.database.get_postgres_connection_pool();
+                let rows = sqlx::raw_sql(&sql).fetch_all(pool).instrument(span);
+                timeout(query_timeout, rows).await
+            }
+        };
+        let rows = fetched
+            .map_err(|_elapsed| {
+                tracing::error!("Mint lookup timed out");
+                RpcError::InternalError
+            })?
+            .map_err(|e| {
+                tracing::error!("Mint lookup query error: {e}");
+                RpcError::InternalError
+            })?;
 
         let mut mints = inner.mints.lock().expect("mint resolver mutex poisoned");
         for row in rows {

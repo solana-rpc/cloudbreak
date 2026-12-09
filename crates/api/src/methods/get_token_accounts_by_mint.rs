@@ -63,6 +63,7 @@ pub async fn get_token_accounts_by_mint(
         Some(gpa_config),
         "gtabm",
         mint_resolver,
+        None,
     )
     .await
 }

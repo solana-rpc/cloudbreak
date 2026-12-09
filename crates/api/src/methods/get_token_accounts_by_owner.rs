@@ -12,6 +12,7 @@ use cloudbreak_core::modules::rpc_filter_type::{Memcmp, RpcFilterType, RpcProgra
 use sea_orm::sqlx::{self, Executor, Row};
 use serde::Deserialize;
 use serde::de::{self, Deserializer, Visitor};
+use solana_account_decoder::UiAccountEncoding;
 use solana_commitment_config::CommitmentLevel;
 use solana_pubkey::Pubkey;
 use solana_rpc_client_api::config::RpcAccountInfoConfig;
@@ -26,6 +27,7 @@ use crate::http::CloudbreakRpcState;
 use crate::methods::get_program_accounts::{GpaStreamingResponse, get_program_accounts};
 use crate::methods::resolve_commitment;
 use crate::metrics;
+use crate::modules::cleanup_horizon::SlotSnapshot;
 use crate::modules::mint_resolver::MintResolver;
 use cloudbreak_core::utils::token::{
     LEGACY_TOKEN_PROGRAM_ID, TOKEN_ACCOUNT_MINT_OFFSET, TOKEN_ACCOUNT_OWNER_OFFSET,
@@ -53,22 +55,24 @@ pub async fn get_token_accounts_by_owner(
         )),
         RpcFilterType::TokenAccountState,
     ];
-    let (program, mint) = match filter {
+    let (program, mint, snapshot) = match filter {
         TokenAccountsFilter::ProgramId(program) => {
             if !is_token_program(&program) {
                 return Err(RpcError::UnrecognizedTokenProgramId {
                     program_id: program.to_string(),
                 });
             }
-            (program, None)
+            (program, None, None)
         }
         TokenAccountsFilter::Mint(mint) => {
-            let (program, data) = read_mint(state, &mint, &account_config).await?;
+            // The gPA runs in the snapshot the mint was read in.
+            let (program, data, snapshot) =
+                read_mint(state, &mint, &account_config, "getTokenAccountsByOwner").await?;
             filters.push(RpcFilterType::Memcmp(Memcmp::new_raw_bytes(
                 TOKEN_ACCOUNT_MINT_OFFSET,
                 mint.to_bytes().to_vec(),
             )));
-            (program, data.map(|data| (mint, data)))
+            (program, data.map(|data| (mint, data)), snapshot)
         }
     };
     let program_id = program.to_string();
@@ -85,7 +89,15 @@ pub async fn get_token_accounts_by_owner(
         with_context: Some(true),
         sort_results: None,
     };
-    get_program_accounts(state, program_id, Some(gpa_config), "gtabo", mint_resolver).await
+    get_program_accounts(
+        state,
+        program_id,
+        Some(gpa_config),
+        "gtabo",
+        mint_resolver,
+        snapshot,
+    )
+    .await
 }
 
 /// The `{mint}` / `{programId}` filter of getTokenAccountsByOwner and getTokenAccountsByDelegate.
@@ -121,15 +133,16 @@ where
     deserializer.deserialize_str(PubkeyVisitor)
 }
 
-/// The token program that owns `mint`, and the mint data, read at the request slot, with Agave's
-/// `{mint}` errors. The native mint is Tokenkeg and has no data to read.
+/// The owning token program, the mint data and the snapshot they were read in, with Agave's
+/// `{mint}` errors. The native mint is Tokenkeg, with no data and no snapshot.
 pub(crate) async fn read_mint(
     state: &CloudbreakRpcState,
     mint: &Pubkey,
     config: &RpcAccountInfoConfig,
-) -> Result<(Pubkey, Option<Vec<u8>>), RpcError> {
+    method: &'static str,
+) -> Result<(Pubkey, Option<Vec<u8>>, Option<SlotSnapshot>), RpcError> {
     if *mint == spl_token_interface::native_mint::id() {
-        return Ok((LEGACY_TOKEN_PROGRAM_ID, None));
+        return Ok((LEGACY_TOKEN_PROGRAM_ID, None, None));
     }
 
     let commitment = config
@@ -137,18 +150,16 @@ pub(crate) async fn read_mint(
         .map(|c| resolve_commitment(c.commitment, state.processed_commitment))
         .transpose()?
         .unwrap_or(CommitmentLevel::Finalized);
-    // Acquire before the bound is read: no await then falls between the bound and the query.
-    let mut conn = state.acquire().await?;
-    let (slot, _) = state
-        .latest_slot_and_block_time_on(commitment, &mut conn)
-        .await?;
+    let export = config.encoding == Some(UiAccountEncoding::JsonParsed);
+    let mut snapshot = SlotSnapshot::open(state, method, commitment, &[], export).await?;
 
     let sql = include_str!("../db/getMintData.sql")
         .replace("$1", &bytea_literal(mint))
-        .replace("$2", &slot.to_string());
+        .replace("$2", &snapshot.slot.to_string());
     let rows = timeout(
         state.queries_timeout,
-        conn.fetch_all(sqlx::raw_sql(&sql))
+        snapshot
+            .fetch_all(sqlx::raw_sql(&sql))
             .instrument(tracing::info_span!("mint_db")),
     )
     .await
@@ -174,8 +185,6 @@ pub(crate) async fn read_mint(
             mint: mint.to_string(),
         });
     }
-    Ok((
-        Pubkey::new_from_array(row.get::<[u8; 32], _>("owner")),
-        Some(data),
-    ))
+    let owner = Pubkey::new_from_array(row.get::<[u8; 32], _>("owner"));
+    Ok((owner, Some(data), Some(snapshot)))
 }

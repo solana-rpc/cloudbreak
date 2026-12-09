@@ -1,14 +1,18 @@
 use cloudbreak_core::VOTE_PROGRAM_ID;
-use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
+use sea_orm::sqlx::{self, PgConnection};
 use serde::Deserialize;
 use solana_commitment_config::CommitmentLevel;
 use solana_pubkey::Pubkey;
 use solana_rpc_client_api::response::{RpcVoteAccountInfo, RpcVoteAccountStatus};
 use solana_vote_interface::state::VoteStateV4;
 
+use tokio::time::timeout;
+
 use crate::{
-    error::RpcError, http::CloudbreakRpcState, methods::resolve_commitment,
-    modules::vote_accounts_cache::StakesSnapshot,
+    error::RpcError,
+    http::CloudbreakRpcState,
+    methods::resolve_commitment,
+    modules::{cleanup_horizon::SlotSnapshot, vote_accounts_cache::StakesSnapshot},
 };
 
 /// Default per Solana docs and Agave's `DELINQUENT_VALIDATOR_SLOT_DISTANCE`.
@@ -62,21 +66,18 @@ pub async fn get_vote_accounts(
         return Err(state.node_unhealthy());
     }
 
-    // Reference slot for both the account read and the delinquency distance.
-    let reference_slot = match state
-        .slot_syncronizer_data
-        .as_ref()
-        .map(|d| d.read().unwrap().get_slot_for_commitment(commitment))
-    {
-        Some(slot) if slot > 0 => slot,
-        _ => crate::db_query::get_slot_data(&state.database)
-            .await
-            .map(|d| d.get_slot_for_commitment(commitment))
-            .unwrap_or(0),
-    };
+    // The bound is the reference slot for both the account read and the delinquency distance.
+    let mut snapshot = SlotSnapshot::open(state, "getVoteAccounts", commitment, &[], false).await?;
+    let reference_slot = snapshot.slot;
 
-    let vote_accounts =
-        load_vote_account_rows(state, optional_filter.as_ref(), reference_slot).await?;
+    let vote_accounts = load_vote_account_rows(
+        state,
+        &mut snapshot,
+        optional_filter.as_ref(),
+        reference_slot,
+    )
+    .await?;
+    drop(snapshot);
 
     let (current, delinquent) = build_status(
         &vote_accounts,
@@ -99,6 +100,7 @@ struct VoteAccountRow {
 
 async fn load_vote_account_rows(
     state: &CloudbreakRpcState,
+    conn: &mut PgConnection,
     optional_filter: Option<&Pubkey>,
     slot: u64,
 ) -> Result<Vec<VoteAccountRow>, RpcError> {
@@ -136,46 +138,32 @@ async fn load_vote_account_rows(
         "#
     };
 
-    let slot = slot as i64;
-    let stmt = if let Some(filter) = optional_filter {
-        Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
-            sql,
-            [
-                owner_bytes.into(),
-                filter.to_bytes().to_vec().into(),
-                slot.into(),
-            ],
-        )
-    } else {
-        Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
-            sql,
-            [owner_bytes.into(), slot.into()],
-        )
+    let query = sqlx::query_as::<_, (Vec<u8>, Vec<u8>)>(sql).bind(owner_bytes);
+    let query = match optional_filter {
+        Some(filter) => query.bind(filter.to_bytes().to_vec()),
+        None => query,
     };
-
-    let rows = state.database.query_all(stmt).await.map_err(|e| {
+    let rows = timeout(
+        state.queries_timeout,
+        query.bind(slot as i64).fetch_all(conn),
+    )
+    .await
+    .map_err(|_elapsed| {
+        tracing::error!(target: "get_vote_accounts", "vote account query timed out");
+        RpcError::InternalError
+    })?
+    .map_err(|e| {
         tracing::error!(target: "get_vote_accounts", "vote account query failed: {e}");
         RpcError::InternalError
     })?;
 
-    let mut out = Vec::with_capacity(rows.len());
-    for row in rows {
-        let pubkey_bytes: Vec<u8> = row.try_get("", "pubkey").map_err(|e| {
-            tracing::error!(target: "get_vote_accounts", "pubkey decode failed: {e}");
-            RpcError::InternalError
-        })?;
-        let data: Vec<u8> = row.try_get("", "data").map_err(|e| {
-            tracing::error!(target: "get_vote_accounts", "data decode failed: {e}");
-            RpcError::InternalError
-        })?;
-        let Ok(pubkey) = Pubkey::try_from(pubkey_bytes.as_slice()) else {
-            continue;
-        };
-        out.push(VoteAccountRow { pubkey, data });
-    }
-    Ok(out)
+    Ok(rows
+        .into_iter()
+        .filter_map(|(pubkey, data)| {
+            let pubkey = Pubkey::try_from(pubkey.as_slice()).ok()?;
+            Some(VoteAccountRow { pubkey, data })
+        })
+        .collect())
 }
 
 fn build_status(

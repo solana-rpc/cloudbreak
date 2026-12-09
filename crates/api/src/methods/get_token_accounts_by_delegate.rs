@@ -46,22 +46,24 @@ pub async fn get_token_accounts_by_delegate(
         )),
         RpcFilterType::TokenAccountState,
     ];
-    let (program, mint) = match filter {
+    let (program, mint, snapshot) = match filter {
         TokenAccountsFilter::ProgramId(program) => {
             if !is_token_program(&program) {
                 return Err(RpcError::UnrecognizedTokenProgramId {
                     program_id: program.to_string(),
                 });
             }
-            (program, None)
+            (program, None, None)
         }
         TokenAccountsFilter::Mint(mint) => {
-            let (program, data) = read_mint(state, &mint, &account_config).await?;
+            // The gPA runs in the snapshot the mint was read in.
+            let (program, data, snapshot) =
+                read_mint(state, &mint, &account_config, "getTokenAccountsByDelegate").await?;
             filters.push(RpcFilterType::Memcmp(Memcmp::new_raw_bytes(
                 TOKEN_ACCOUNT_MINT_OFFSET,
                 mint.to_bytes().to_vec(),
             )));
-            (program, data.map(|data| (mint, data)))
+            (program, data.map(|data| (mint, data)), snapshot)
         }
     };
     let program_id = program.to_string();
@@ -78,5 +80,13 @@ pub async fn get_token_accounts_by_delegate(
         with_context: Some(true),
         sort_results: None,
     };
-    get_program_accounts(state, program_id, Some(gpa_config), "gtabd", mint_resolver).await
+    get_program_accounts(
+        state,
+        program_id,
+        Some(gpa_config),
+        "gtabd",
+        mint_resolver,
+        snapshot,
+    )
+    .await
 }
