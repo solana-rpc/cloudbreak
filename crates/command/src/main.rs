@@ -11,8 +11,9 @@ use cloudbreak_api::run as run_api;
 use cloudbreak_core::{
     Result, SnapshotConfig, TryLoadConfig,
     modules::{
-        account_owner_map::AccountOwnerMap, largest_accounts::LargestAccountsTracker,
+        account_owner_map::AccountOwnerMap, largest_accounts::LargestAccounts,
         mint_cache::MintCache, non_circulating::NonCirculatingTracker, supply::SupplyTracker,
+        token_largest_accounts::TokenLargestAccounts,
     },
 };
 use cloudbreak_index::indexer::run as run_index;
@@ -70,10 +71,11 @@ async fn main() -> Result<()> {
                 None,
                 None,
                 AccountOwnerMap::default(),
-                LargestAccountsTracker::default(),
                 NonCirculatingTracker::default(),
                 SupplyTracker::default(),
                 MintCache::default(),
+                TokenLargestAccounts::default(),
+                LargestAccounts::default(),
             )
             .await
         }

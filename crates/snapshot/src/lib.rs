@@ -9,10 +9,11 @@ use cloudbreak_core::{
     Result, SnapshotConfig,
     modules::{
         account_owner_map::AccountOwnerMap,
-        largest_accounts::LargestAccountsTracker,
+        largest_accounts::LargestAccounts,
         mint_cache::MintCache,
         non_circulating::NonCirculatingTracker,
         supply::{self, SupplyTracker},
+        token_largest_accounts::TokenLargestAccounts,
     },
 };
 use sea_orm::DatabaseConnection;
@@ -56,10 +57,11 @@ pub async fn run(
     metrics_registry: Option<prometheus::Registry>,
     buffer_size: Option<Arc<Mutex<usize>>>,
     accounts_owner_map: AccountOwnerMap,
-    largest_accounts: LargestAccountsTracker,
     non_circulating: NonCirculatingTracker,
     supply_tracker: SupplyTracker,
     mint_cache: MintCache,
+    token_largest_accounts: TokenLargestAccounts,
+    largest_accounts: LargestAccounts,
 ) -> Result<()> {
     let start_time = Instant::now();
 
@@ -87,7 +89,6 @@ pub async fn run(
         &database,
         config.clone(),
         accounts_owner_map.clone(),
-        largest_accounts.clone(),
         non_circulating.clone(),
         supply_tracker.clone(),
         mint_cache.clone(),
@@ -102,7 +103,6 @@ pub async fn run(
             &database,
             config.clone(),
             accounts_owner_map.clone(),
-            largest_accounts.clone(),
             non_circulating.clone(),
             supply_tracker.clone(),
             mint_cache.clone(),
@@ -128,14 +128,18 @@ pub async fn run(
     db_queries::clean_up_duplicated_accounts(&database).await?;
     db_queries::clean_up_closed_accounts(&database).await?;
     db_queries::create_database_indexes(&database, &config.pg_indexes).await?;
+    token_largest_accounts
+        .indexer()
+        .create_index(&database, "snapshot_accounts")
+        .await?;
+    largest_accounts
+        .indexer()
+        .create_index(&database, "snapshot_accounts")
+        .await?;
 
-    // Membership flips first: GLA seeds its class sentinels from it, and every
-    // supply commit reads its running sum.
+    // Membership flips first: every supply commit reads its running sum.
     non_circulating
         .finish_bootstrap_and_persist(&database)
-        .await;
-    largest_accounts
-        .finish_bootstrap_and_persist(&database, &non_circulating)
         .await;
     supply::bootstrap::finish_bootstrap(&database, &supply_tracker).await;
     // Writes the mints not written yet and sets `last_db_slot`; the API loads `mints` after it.
@@ -157,7 +161,6 @@ fn download_and_process_snapshot(
     database: &DatabaseConnection,
     config: SnapshotConfig,
     accounts_owner_map: AccountOwnerMap,
-    largest_accounts: LargestAccountsTracker,
     non_circulating: NonCirculatingTracker,
     supply_tracker: SupplyTracker,
     mint_cache: MintCache,
@@ -183,7 +186,6 @@ fn download_and_process_snapshot(
             snapshot_type,
             config,
             accounts_owner_map,
-            largest_accounts,
             non_circulating,
             supply_tracker,
             mint_cache,
@@ -202,7 +204,6 @@ async fn process_downloaded_snapshot(
     _snapshot_type: SnapshotType,
     config: SnapshotConfig,
     accounts_owner_map: AccountOwnerMap,
-    largest_accounts: LargestAccountsTracker,
     non_circulating: NonCirculatingTracker,
     supply_tracker: SupplyTracker,
     mint_cache: MintCache,
@@ -296,7 +297,6 @@ async fn process_downloaded_snapshot(
             insert_into_temp_snapshot_account_versions_tx.clone();
 
         let accounts_owner_map = accounts_owner_map.clone();
-        let largest_accounts = largest_accounts.clone();
         let non_circulating = non_circulating.clone();
         let mint_cache = mint_cache.clone();
 
@@ -312,7 +312,6 @@ async fn process_downloaded_snapshot(
             let mut all_accounts_chunks = Vec::new();
             let mut current_accounts_chunk = Vec::new();
             let mut snapshot_account_versions = Vec::new();
-            let mut largest_seed = largest_accounts.new_seed();
 
             // Collect all account offsets first
             let mut offsets = Vec::new();
@@ -331,17 +330,6 @@ async fn process_downloaded_snapshot(
                         slot: account_file_slot,
                         owner: account.owner.to_bytes().to_vec(),
                     });
-
-                    if let Some(seed) = largest_seed.as_mut() {
-                        seed.observe_snapshot_account(
-                            *account.pubkey(),
-                            account.owner,
-                            account.lamports,
-                            account.data,
-                            account_file_slot,
-                            write_version,
-                        );
-                    }
 
                     // Seeds the stake map, the pinned accounts and the clock.
                     // No-op unless a class-aware feature is on.
@@ -419,10 +407,6 @@ async fn process_downloaded_snapshot(
                 }
 
                 db_queries::upsert_accounts_batched(&database, chunk).await?;
-            }
-
-            if let Some(seed) = largest_seed {
-                largest_accounts.merge_seed(seed);
             }
 
             // Send the closed accounts to the insert_into_temp_snapshot_account_versions_tx channel

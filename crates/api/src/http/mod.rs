@@ -15,10 +15,12 @@ use crate::modules::vote_accounts_cache::SharedStakesSnapshot;
 use crate::query_tracker_client::QueryTrackerClient;
 use crate::slot_syncronizer::SlotSyncronizerData;
 use agave_feature_set::FeatureSet;
+use cloudbreak_core::modules::largest_accounts::LargestAccounts;
 use cloudbreak_core::modules::mint_cache::MintCache;
 use cloudbreak_core::modules::processed::ProcessedAccounts;
+use cloudbreak_core::modules::token_largest_accounts::TokenLargestAccounts;
 use cloudbreak_core::{
-    AccountSelectorConfig, MethodSection, ProcessedCommitmentBehavior, UnhealthyResponseBehavior,
+    AccountSelectorConfig, ProcessedCommitmentBehavior, UnhealthyResponseBehavior,
 };
 use cloudbreak_entity::slots;
 use hyper::StatusCode;
@@ -121,12 +123,10 @@ pub struct CloudbreakRpcState {
     pub supply_enabled: bool,
     pub supply_cache: SharedSupplySnapshot,
     pub feature_set_cache: Arc<RwLock<Option<CachedFeatureSet>>>,
-    /// The `[largest-accounts]` API section; getLargestAccounts is served when
-    /// its `enabled` flag is set.
-    pub largest_accounts: MethodSection,
-    /// The `[token-largest-accounts]` API section; getTokenLargestAccounts is
-    /// served when its `enabled` flag is set.
-    pub token_largest_accounts: MethodSection,
+    /// The `[largest-accounts]` handle. The disabled handle answers -32601 Method not found.
+    pub largest_accounts: LargestAccounts,
+    /// The `[token-largest-accounts]` handle. The disabled handle answers -32601 Method not found.
+    pub token_largest_accounts: TokenLargestAccounts,
     /// The `[processed-accounts]` handle. The disabled handle routes every
     /// request through `resolve_commitment`.
     pub processed: ProcessedAccounts,
@@ -157,8 +157,8 @@ impl CloudbreakRpcState {
         simulation_supported: bool,
         supply_enabled: bool,
         supply_cache: SharedSupplySnapshot,
-        largest_accounts: MethodSection,
-        token_largest_accounts: MethodSection,
+        largest_accounts: LargestAccounts,
+        token_largest_accounts: TokenLargestAccounts,
         processed: ProcessedAccounts,
         mint_cache: MintCache,
         big_mint_scans: BigMintScans,

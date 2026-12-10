@@ -9,8 +9,8 @@
 
 use super::lists::{NON_CIRCULATING_ACCOUNTS, WITHDRAW_AUTHORITY};
 use super::{
-    BlockClock, CLOCK_SYSVAR_ID, NonCirculatingBalance, NonCirculatingSummary,
-    STAKE_ACCOUNTS_CAPACITY, StakeBlock, StakeEntry, StakeEntryView,
+    BlockClock, CLOCK_SYSVAR_ID, NonCirculatingSummary, STAKE_ACCOUNTS_CAPACITY, StakeBlock,
+    StakeEntry, StakeEntryView,
 };
 use crate::{STAKE_PROGRAM_ID, metrics};
 use solana_program::clock::Clock;
@@ -135,7 +135,6 @@ impl Membership {
         entry.flags &= !StakeEntry::MEMBER;
         self.total -= entry.lamports as u128;
         self.members.remove(&pubkey);
-        block.expired.push((pubkey, entry.lamports));
         note_flip(true, false, block);
     }
 }
@@ -278,31 +277,6 @@ impl NonCirculatingTracker {
             state.slot,
             state.membership.members.iter().copied().collect(),
         )
-    }
-
-    /// Every member the map holds a balance for, empty before Live. A pinned
-    /// account the chain never wrote has no balance and is skipped.
-    pub fn member_balances(&self) -> Vec<NonCirculatingBalance> {
-        let Some(shared) = self.0.as_deref() else {
-            return Vec::new();
-        };
-        let state = shared.state();
-        if state.status != Status::Live {
-            return Vec::new();
-        }
-        state
-            .membership
-            .members
-            .iter()
-            .filter_map(|pubkey| {
-                let entry = state.accounts.get(pubkey)?;
-                Some(NonCirculatingBalance {
-                    pubkey: *pubkey,
-                    slot: entry.slot,
-                    lamports: entry.lamports,
-                })
-            })
-            .collect()
     }
 
     /// Seeds one snapshot account: the Clock sysvar, a stake account, or a
@@ -662,14 +636,16 @@ mod tests {
         );
         assert_eq!(t.summary(10).unwrap().by_epoch, 2);
         let block = t.apply_block(12, false, &[clock_account(clock(12, 6, 2000))]);
-        assert_eq!(block.expired, vec![(pk(1), 100)]);
+        assert!(block.members_changed);
+        assert!(!t.is_non_circulating(&pk(1)));
         assert!(t.is_non_circulating(&pk(2)));
         let summary = t.summary(10).unwrap();
         assert_eq!((summary.by_epoch, summary.by_timestamp), (0, 1));
         assert_eq!(t.total(), Some(200));
         // Then the timestamp passes.
         let block = t.apply_block(13, false, &[clock_account(clock(13, 6, 5000))]);
-        assert_eq!(block.expired, vec![(pk(2), 200)]);
+        assert!(block.members_changed);
+        assert!(!t.is_non_circulating(&pk(2)));
         assert_eq!(t.total(), Some(0));
         assert_eq!(t.summary(10).unwrap().by_timestamp, 0);
     }

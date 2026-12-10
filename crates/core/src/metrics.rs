@@ -54,22 +54,6 @@ pub static GRPC_TOTAL_UPDATES_RECEIVED: LazyLock<Counter> = LazyLock::new(|| {
     .expect("Failed to create GRPC total updates received counter")
 });
 
-pub static LARGEST_ACCOUNTS_DB_ERRORS: LazyLock<Counter> = LazyLock::new(|| {
-    Counter::new(
-        "cloudbreak_largest_accounts_db_errors",
-        "Number of largest accounts DB write/prune errors",
-    )
-    .expect("Failed to create largest accounts DB errors counter")
-});
-
-pub static LARGEST_ACCOUNTS_STALE_MINTS: LazyLock<IntGauge> = LazyLock::new(|| {
-    IntGauge::new(
-        "cloudbreak_largest_accounts_stale_mints",
-        "Number of tracked mints marked stale in the largest accounts tracker",
-    )
-    .expect("Failed to create largest accounts stale mints gauge")
-});
-
 /// Hot-accounts cache population, labelled `pinned` (by a write failure)
 /// and `hot` (unpinned).
 pub static SUPPLY_CACHE_ENTRIES: LazyLock<IntGaugeVec> = LazyLock::new(|| {
