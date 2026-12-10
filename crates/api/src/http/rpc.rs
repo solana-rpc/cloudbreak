@@ -614,7 +614,7 @@ async fn process_single_request(
 
             let start_time = Instant::now();
 
-            // DAS takes named params; serde also reads them positionally, as DAS does.
+            // DAS params, named or in DAS's positional order.
             let params = match serde_json::from_value(rpc_request.params.clone()) {
                 Ok(params) => params,
                 Err(e) => return make_error_response(id, -32602, invalid_params_message(e)),

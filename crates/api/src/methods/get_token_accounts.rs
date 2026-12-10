@@ -24,7 +24,7 @@ const MAX_LIMIT: u32 = 1000;
 
 /// The DAS request. `cursor` and `after` both mean "pubkeys after this one".
 #[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 pub struct GetTokenAccountsParams {
     owner_address: Option<String>,
     mint_address: Option<String>,
@@ -32,14 +32,14 @@ pub struct GetTokenAccountsParams {
     page: Option<u32>,
     before: Option<String>,
     after: Option<String>,
-    cursor: Option<String>,
-    #[serde(default, alias = "displayOptions")]
+    #[serde(alias = "displayOptions")]
     options: Option<DisplayOptions>,
+    cursor: Option<String>,
     commitment: Option<CommitmentLevel>,
 }
 
 /// DAS display options. Only `showZeroBalance` changes a token account page.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct DisplayOptions {
     #[serde(default)]
@@ -83,8 +83,8 @@ pub async fn get_token_accounts(
 ) -> Result<TokenAccountList, RpcError> {
     let _guard = metrics::InFlightRequestGuard::new("getTokenAccounts");
 
-    let owner = parse_pubkey(params.owner_address.as_ref())?;
-    let mint = parse_pubkey(params.mint_address.as_ref())?;
+    let owner = parse_pubkey(params.owner_address.as_deref())?;
+    let mint = parse_pubkey(params.mint_address.as_deref())?;
     if owner.is_none() && mint.is_none() {
         return Err(RpcError::InvalidParamsWithMessage(
             "Either 'ownerAddress' or 'mintAddress' must be provided".to_string(),
@@ -96,12 +96,12 @@ pub async fn get_token_accounts(
             "Pagination Error. Limit should not be greater than 1000.".to_string(),
         ));
     }
-    let keyset = params.before.is_some() || params.after.is_some();
     if params.page == Some(0) {
         return Err(RpcError::InvalidParamsWithMessage(
             "Pagination Error. No Pagination Method Selected".to_string(),
         ));
     }
+    let keyset = params.before.is_some() || params.after.is_some();
     if (params.page.is_some() && (keyset || params.cursor.is_some()))
         || (keyset && params.cursor.is_some())
     {
@@ -109,8 +109,8 @@ pub async fn get_token_accounts(
             "Pagination Error. Only one pagination parameter supported per query.".to_string(),
         ));
     }
-    let after = parse_pubkey(params.after.as_ref().or(params.cursor.as_ref()))?;
-    let before = parse_pubkey(params.before.as_ref())?;
+    let after = parse_pubkey(params.after.as_deref().or(params.cursor.as_deref()))?;
+    let before = parse_pubkey(params.before.as_deref())?;
     let offset = params
         .page
         .map_or(0, |page| u64::from(page - 1) * u64::from(limit));
@@ -127,11 +127,7 @@ pub async fn get_token_accounts(
         .latest_slot_and_block_time_on(commitment, &mut conn)
         .await?;
 
-    let template = include_str!("../db/getTokenAccounts.sql");
-    let sql = match db_query::traceparent_comment() {
-        Some(comment) => format!("{comment} {template}"),
-        None => template.to_string(),
-    };
+    let sql = db_query::add_trace_traceparent_to_query(include_str!("../db/getTokenAccounts.sql"));
     tracing::debug!(target: "get_token_accounts_sql", "## sql: {}", sql);
 
     // Not persistent: a generic plan would not see which index the owner and mint pick.
@@ -140,10 +136,9 @@ pub async fn get_token_accounts(
         .bind(owner.map(|p| p.to_bytes().to_vec()))
         .bind(mint.map(|p| p.to_bytes().to_vec()))
         .bind(latest_slot as i64)
-        .bind(after.map_or_else(Vec::new, |p| p.to_bytes().to_vec()))
+        .bind(after.map(|p| p.to_bytes().to_vec()))
         .bind(before.map(|p| p.to_bytes().to_vec()))
         .bind(show_zero_balance)
-        .bind((offset + u64::from(limit)) as i64)
         .bind(i64::from(limit))
         .bind(offset as i64);
 
@@ -165,6 +160,7 @@ pub async fn get_token_accounts(
         .iter()
         .map(|row| token_account(row.get("pubkey"), row.get("data")))
         .collect::<Result<Vec<_>, _>>()?;
+    // As in DAS: `before` alone returns the first row, `before` with `after` none, else the last.
     let cursor = match (&params.before, &params.after) {
         (Some(_), None) => token_accounts.first(),
         (Some(_), Some(_)) => None,
@@ -183,7 +179,7 @@ pub async fn get_token_accounts(
     })
 }
 
-fn parse_pubkey(value: Option<&String>) -> Result<Option<Pubkey>, RpcError> {
+fn parse_pubkey(value: Option<&str>) -> Result<Option<Pubkey>, RpcError> {
     value
         .map(|value| value.parse())
         .transpose()
@@ -262,6 +258,14 @@ mod tests {
         .unwrap();
         assert!(params.options.unwrap().show_zero_balance);
         assert_eq!(params.commitment, Some(CommitmentLevel::Finalized));
+
+        // DAS's positional order: owner, mint, limit, page, before, after, options, cursor.
+        let params: GetTokenAccountsParams = serde_json::from_value(serde_json::json!([
+            null, "So11111111111111111111111111111111111111112", 10, null, null, null,
+            { "showZeroBalance": true }, "So11111111111111111111111111111111111111112",
+        ]))
+        .unwrap();
+        assert!(params.options.unwrap().show_zero_balance && params.cursor.is_some());
 
         let err = serde_json::from_value::<GetTokenAccountsParams>(serde_json::json!({
             "ownerAddress": "So11111111111111111111111111111111111111112",

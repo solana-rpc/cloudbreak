@@ -3,8 +3,8 @@
  * Copyright 2025-2026 Triton One Limited. All rights reserved.
  */
 
--- $1 owner, $2 mint (NULL = any), $3 slot bound, $4 exclusive lower pubkey ('' = none),
--- $5 exclusive upper pubkey (NULL = none), $6 show zero balances, $7 rows per branch, $8 limit, $9 offset.
+-- $1 owner, $2 mint (NULL = any), $3 slot bound, $4 and $5 exclusive lower and upper pubkeys
+-- (NULL = none), $6 show zero balances, $7 limit, $8 offset.
 SELECT
     v.pubkey,
     v.data
@@ -22,10 +22,10 @@ FROM (
             AND ($2::bytea IS NULL OR a.token_mint = $2)
             AND a.slot <= $3
             AND a.lamports > 0
-            AND a.pubkey > $4
+            AND ($4::bytea IS NULL OR a.pubkey > $4)
             AND ($5::bytea IS NULL OR a.pubkey < $5)
-            -- `token_amount_key` is the amount minus 2^63, so an amount of 0 is the bigint minimum.
-            AND ($6 OR token_amount_key(a.data) > '-9223372036854775808'::bigint)
+            -- The amount bytes, written as in the index so the zero check runs inside it.
+            AND ($6 OR SUBSTRING(a.data FROM 65 FOR 8) > '\x0000000000000000'::bytea)
             -- An initialized token account, not a mint or a multisig.
             AND SUBSTRING(a.data FROM 109 FOR 1) <> '\x00'::bytea
             AND (length(a.data) = 165 OR (length(a.data) > 165 AND length(a.data) <> 355 AND SUBSTRING(a.data FROM 166 FOR 1) = '\x02'::bytea))  -- noqa: LT05
@@ -34,7 +34,7 @@ FROM (
                 WHERE newer.pubkey = a.pubkey AND newer.slot > a.slot AND newer.slot <= $3
             )
         ORDER BY a.pubkey
-        LIMIT $7
+        LIMIT $7 + $8
     )
     UNION ALL
     (
@@ -49,9 +49,9 @@ FROM (
             AND ($2::bytea IS NULL OR s.token_mint = $2)
             AND s.slot <= $3
             AND s.lamports > 0
-            AND s.pubkey > $4
+            AND ($4::bytea IS NULL OR s.pubkey > $4)
             AND ($5::bytea IS NULL OR s.pubkey < $5)
-            AND ($6 OR token_amount_key(s.data) > '-9223372036854775808'::bigint)
+            AND ($6 OR SUBSTRING(s.data FROM 65 FOR 8) > '\x0000000000000000'::bytea)
             AND SUBSTRING(s.data FROM 109 FOR 1) <> '\x00'::bytea
             AND (length(s.data) = 165 OR (length(s.data) > 165 AND length(s.data) <> 355 AND SUBSTRING(s.data FROM 166 FOR 1) = '\x02'::bytea))  -- noqa: LT05
             -- Every newer version lives in accounts. `>=` also hides a same-slot copy in accounts.
@@ -60,8 +60,8 @@ FROM (
                 WHERE newer.pubkey = s.pubkey AND newer.slot >= s.slot AND newer.slot <= $3
             )
         ORDER BY s.pubkey
-        LIMIT $7
+        LIMIT $7 + $8
     )
 ) AS v
 ORDER BY v.pubkey
-LIMIT $8 OFFSET $9;
+LIMIT $7 OFFSET $8;

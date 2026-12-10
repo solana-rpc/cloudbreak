@@ -891,7 +891,7 @@ getTokenLargestAccounts needs the token programs (Tokenkeg / Token-2022) indexed
 
 getTokenAccounts is the DAS method. It takes named params: `ownerAddress` and/or `mintAddress` (one is required), `limit` (at most 1000, default 1000), one pagination mode (`page`, or `before`/`after`, or `cursor`), `options.showZeroBalance` and an optional `commitment` (default `confirmed`). It returns DAS's `TokenAccountList`, ordered by pubkey. `total` is the size of the page, as in DAS. The response also carries `cursor` in page mode, so a client can switch to cursor pagination.
 
-`[token-accounts]` follows the getTokenLargestAccounts rules: the indexer section creates `idx_accounts_token_mint_pubkey` and `idx_snapshot_accounts_token_mint_pubkey` (a mint's token accounts by pubkey, then amount), the API section serves the method, and both need both token programs indexed. Owner queries use the existing `token_owner` indexes. A mint query walks the new index from the cursor and skips zero balances inside it, so a page costs about `limit` rows for any mint size. `page` is an offset, so page N reads the N-1 pages before it.
+`[token-accounts]` follows the getTokenLargestAccounts rules: the indexer section creates the `token_mint_pubkey` indexes, the API section serves the method, and both need both token programs indexed. `page` is an offset, so page N reads the N-1 pages before it.
 
 ### Snapshot on Indexer Startup
 

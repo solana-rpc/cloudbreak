@@ -62,8 +62,8 @@ impl TokenAccountsApi {
 pub struct TokenAccountsIndexer(Option<()>);
 
 impl TokenAccountsIndexer {
-    /// Creates the index on `table`: a mint's token accounts by pubkey, with the amount as the last
-    /// key so a page skips zero balances inside the index. Owner queries use the token_owner index.
+    /// Creates the index on `table`: a mint's token accounts by pubkey, with the amount bytes as the
+    /// last key so a page skips zero balances inside the index. Owner queries use the token_owner index.
     pub async fn create_index(&self, db: &DatabaseConnection, table: &str) -> anyhow::Result<()> {
         let Some(()) = self.0 else {
             return Ok(());
@@ -72,7 +72,7 @@ impl TokenAccountsIndexer {
         db.execute_unprepared(&format!(
             r#"
             CREATE INDEX IF NOT EXISTS idx_{table}_token_mint_pubkey
-            ON {table} (token_mint, pubkey, token_amount_key(data))
+            ON {table} (token_mint, pubkey, SUBSTRING(data FROM 65 FOR 8))
             WHERE owner = '\x06ddf6e1d765a193d9cbe146ceeb79ac1cb485ed5f5b37913a8cf5857eff00a9'::bytea
             OR owner = '\x06ddf6e1ee758fde18425dbce46ccddab61afc4d83b90d27febdf928d8a18bfc'::bytea;
         "#

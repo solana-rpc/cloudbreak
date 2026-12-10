@@ -134,7 +134,7 @@ pub async fn run(config: &str) -> cloudbreak_core::Result<()> {
     let simulation_supported = indexer_filter.supports_simulation();
     info!("simulateTransaction: supported: {}", simulation_supported);
 
-    // Both need the programs their index covers, which only the indexer's filter shows.
+    // Each needs the programs its index covers, which only the indexer's filter shows.
     if let Some(largest_accounts) = &config.largest_accounts {
         largest_accounts.check_required_api_modules(&config, &indexer_filter)?;
     }

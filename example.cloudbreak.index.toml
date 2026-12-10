@@ -80,7 +80,7 @@ port = 8875
 [programs]
 include = ["Stake11111111111111111111111111111111111111"]
 
-# getTokenLargestAccounts, getLargestAccounts and getTokenAccounts read their own indexes. Each section creates
+# The methods below read their own indexes. Each section creates
 # its indexes on `accounts` at startup and on `snapshot_accounts` at the snapshot load, so turn
 # it on before a reindex. Enable the same section on the API.
 # (token_mint, amount) on token accounts; needs both token programs indexed.

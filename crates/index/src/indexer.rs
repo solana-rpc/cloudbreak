@@ -65,10 +65,10 @@ pub struct IndexerState {
     pub mint_cache: MintCache,
     /// Creates the getTokenLargestAccounts indexes. No-op without `[token-largest-accounts]`.
     pub token_largest_accounts: TokenLargestAccounts,
-    /// Creates the getTokenAccounts indexes. No-op without `[token-accounts]`.
-    pub token_accounts: TokenAccounts,
     /// Creates the getLargestAccounts indexes. No-op without `[largest-accounts]`.
     pub largest_accounts: LargestAccounts,
+    /// Creates the getTokenAccounts indexes. No-op without `[token-accounts]`.
+    pub token_accounts: TokenAccounts,
 }
 
 pub async fn run(config: &str) -> CloudbreakResult<()> {
@@ -128,8 +128,8 @@ pub async fn run(config: &str) -> CloudbreakResult<()> {
     if let Some(vote_accounts) = &config.vote_accounts {
         vote_accounts.check_required_indexer_modules(&config)?;
     }
-    // getTokenLargestAccounts and getLargestAccounts read their own indexes. On a fresh database
-    // `accounts` is still empty here; the snapshot load indexes `snapshot_accounts`.
+    // Indexes for getTokenLargestAccounts, getLargestAccounts and getTokenAccounts. On a fresh
+    // database `accounts` is still empty here; the snapshot load indexes `snapshot_accounts`.
     if let Some(token_largest_accounts) = &config.token_largest_accounts {
         token_largest_accounts.check_required_indexer_modules(&config)?;
     }
@@ -142,6 +142,7 @@ pub async fn run(config: &str) -> CloudbreakResult<()> {
     let token_largest_accounts =
         TokenLargestAccounts::from_indexer_config(config.token_largest_accounts.as_ref());
     let largest_accounts = LargestAccounts::from_indexer_config(config.largest_accounts.as_ref());
+    let token_accounts = TokenAccounts::from_indexer_config(config.token_accounts.as_ref());
     token_largest_accounts
         .indexer()
         .create_index(&db, "accounts")
@@ -150,7 +151,6 @@ pub async fn run(config: &str) -> CloudbreakResult<()> {
         .indexer()
         .create_index(&db, "accounts")
         .await?;
-    let token_accounts = TokenAccounts::from_indexer_config(config.token_accounts.as_ref());
     token_accounts
         .indexer()
         .create_index(&db, "accounts")

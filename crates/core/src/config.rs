@@ -2430,39 +2430,12 @@ url = "postgres://localhost/cloudbreak"
     }
 
     #[test]
-    fn token_accounts_section_needs_both_token_programs() {
-        use crate::utils::token::{LEGACY_TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID};
-        let mut config: IndexConfig = toml::from_str(&format!(
-            "{}\n[token-accounts]\nenabled = true\n",
-            include_str!("../../../example.cloudbreak.index.toml")
-        ))
-        .unwrap();
-        let gta = config.token_accounts.clone().unwrap();
-        // The example filters [programs] to Stake.
-        let err = gta
-            .check_required_indexer_modules(&config)
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("both token programs"), "{err}");
-        assert!(gta.check_required_api_modules(&config.programs).is_err());
-        config.programs.include = vec![
-            PubkeyDef(LEGACY_TOKEN_PROGRAM_ID),
-            PubkeyDef(TOKEN_2022_PROGRAM_ID),
-        ];
-        gta.check_required_indexer_modules(&config).unwrap();
-        gta.check_required_api_modules(&config.programs).unwrap();
-        // A disabled section checks nothing.
-        let off = TokenAccountsConfig { enabled: false };
-        off.check_required_api_modules(&AccountSelectorConfig {
-            include: vec![PubkeyDef(STAKE_PROGRAM_ID)],
-            ..Default::default()
-        })
-        .unwrap();
-    }
-
-    #[test]
     fn largest_accounts_sections_take_only_enabled() {
-        for section in ["token-largest-accounts", "largest-accounts"] {
+        for section in [
+            "token-largest-accounts",
+            "largest-accounts",
+            "token-accounts",
+        ] {
             let toml = format!(
                 "{}\n[{section}]\nenabled = true\ntracked-mints = []\n",
                 include_str!("../../../example.cloudbreak.index.toml")
