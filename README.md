@@ -1243,25 +1243,7 @@ cargo build --release
 
 ### Optional modules
 
-New optional modules follow two rules. The mint cache is the reference: `MintCacheConfig` in `crates/core/src/config.rs`, `MintCache` in `crates/core/src/modules/mint_cache/mod.rs`, and its halves `MintCacheApi` in `crates/core/src/modules/mint_cache/api.rs` and `MintCacheIndexer` in `crates/core/src/modules/mint_cache/indexer.rs`.
-
-**Config: an `Option` section with an `enabled` flag**
-
-- The binary's config has a field `x: Option<XConfig>`, and `XConfig` has `enabled: bool` and `#[serde(deny_unknown_fields)]`.
-- An `x_enabled() -> bool` accessor on the binary's config gives the switch, for example `ApiConfig::mint_cache_enabled()`.
-- When the module needs other sections, `XConfig` checks them in `check_required_modules(&self, config)`. The check does nothing while the module is disabled. A section that two binaries share has one check per binary, for example `check_required_api_modules` and `check_required_indexer_modules`.
-- The binary runs these checks at startup, before it builds any module. A failed check stops startup with an error.
-
-#### Module: a null-object handle
-
-- The handle is `pub struct X(Option<Arc<Inner>>)` and derives `Clone` and `Default`. `Default` is the disabled handle.
-- `X::from_config(Option<&XConfig>)` returns the disabled handle when the section is absent or `enabled = false`. It is the only place where config becomes the module.
-- Each method starts with `let Some(inner) = &self.0 else { return … };` and does nothing on the disabled handle. Callers do not check whether the module is enabled.
-- `is_enabled()` is for the few callers that must act differently when the module is off, for example to reject a method.
-- A module that runs in two binaries is one handle with a half per binary, for example `MintCache` with `api()` and `indexer()`. Each half is a null-object handle. Each binary builds the handle with its own constructor (`MintCache::from_api_config`, `MintCache::from_indexer_config`), which enables only its half, and calls its half by name: `mint_cache.api().on_block(..)`.
-- A handle with a single owner holds `Option<Inner>` without `Arc` and does not derive `Clone`. `ProcessedWriter` in `crates/core/src/modules/processed/writer.rs` is the example: it owns the processed block store without a lock, and `ProcessedAccounts::writer()` returns the disabled writer when `[processed-accounts]` is off.
-
-Some older modules do not follow these rules yet. For example, `[gpa-cache]` and `[query-tracker-client]` have no `enabled` flag, and `[slot-syncronizer]` is not an `Option`.
+New optional modules, and optional RPC methods that a config section turns on, follow the rules in [docs/agents/add-an-optional-module.md](docs/agents/add-an-optional-module.md): an `Option` section with an `enabled` flag, one requirements check per binary, and a null-object handle in the module. The mint cache is the reference.
 
 ### Logging
 
