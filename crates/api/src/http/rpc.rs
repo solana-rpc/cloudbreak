@@ -517,7 +517,7 @@ async fn process_single_request(
         }
         "getLargestAccounts" => {
             // Disabled method: clean JSON-RPC "Method not found".
-            if !state.largest_accounts.enabled {
+            if !state.largest_accounts.api().is_enabled() {
                 return make_rpc_error_response(id, &RpcError::MethodNotFound);
             }
 
@@ -559,7 +559,7 @@ async fn process_single_request(
         }
         "getTokenLargestAccounts" => {
             // Disabled method: clean JSON-RPC "Method not found".
-            if !state.token_largest_accounts.enabled {
+            if !state.token_largest_accounts.api().is_enabled() {
                 return make_rpc_error_response(id, &RpcError::MethodNotFound);
             }
 
@@ -570,7 +570,10 @@ async fn process_single_request(
                 Err(e) => return make_error_response(id, -32602, e),
             };
             let commitment: Option<CommitmentConfig> =
-                extract_param(&rpc_request.params, 1).ok().flatten();
+                match extract_optional_param(&rpc_request.params, 1) {
+                    Ok(commitment) => commitment,
+                    Err(e) => return make_error_response(id, -32602, e),
+                };
 
             let result = methods::get_token_largest_accounts::get_token_largest_accounts(
                 state, pubkey, commitment,

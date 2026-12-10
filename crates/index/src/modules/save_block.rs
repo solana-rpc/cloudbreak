@@ -34,10 +34,11 @@ pub async fn save_block(
         buffer_channel_rx_len: _,
         finalize_slot_buffer_size,
         accounts_owner_map,
-        largest_accounts,
         non_circulating,
         supply_tracker,
         mint_cache,
+        token_largest_accounts,
+        largest_accounts,
     } = indexer_state;
 
     let start_time = Instant::now();
@@ -54,10 +55,11 @@ pub async fn save_block(
         &updated_accounts_during_startup,
         finalize_slot_buffer_size.clone(),
         accounts_owner_map.clone(),
-        largest_accounts.clone(),
         non_circulating.clone(),
         supply_tracker.clone(),
         mint_cache.clone(),
+        token_largest_accounts,
+        largest_accounts,
     )
     .await;
 
@@ -91,11 +93,6 @@ pub async fn save_block(
     // The stake map goes first so the trackers below see this block's membership.
     // Each returns empty when its feature is disabled.
     let stake_block = non_circulating.apply_block(slot, is_repaired, &block.accounts);
-    let largest_pending = largest_accounts.build_block_pending(
-        &block.accounts,
-        &non_circulating,
-        &stake_block.expired,
-    );
     let supply_pending = supply_tracker.build_block_pending(&block.accounts);
     mint_cache.indexer().on_block(
         db,
@@ -287,9 +284,6 @@ pub async fn save_block(
         )
         .await;
 
-    largest_accounts
-        .commit_block(slot, largest_pending, db, &config)
-        .await;
     non_circulating
         .persist_block(&stake_block, db, &config)
         .await;

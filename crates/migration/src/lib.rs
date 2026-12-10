@@ -22,9 +22,9 @@ mod m20260703_000000_create_recent_blockhashes_table;
 mod m20260709_000000_add_block_height_to_recent_blockhashes;
 mod m20260711_000000_create_index_patterns_table;
 mod m20260717_000000_create_supply_tables;
-mod m20260808_000000_largest_accounts_record;
 mod m20261008_000000_create_mints_table;
 mod m20261125_000000_lz4_account_data;
+mod m20261204_000000_largest_accounts_indexes;
 
 pub struct Migrator;
 
@@ -47,9 +47,9 @@ impl MigratorTrait for Migrator {
             Box::new(m20260709_000000_add_block_height_to_recent_blockhashes::Migration),
             Box::new(m20260711_000000_create_index_patterns_table::Migration),
             Box::new(m20260717_000000_create_supply_tables::Migration),
-            Box::new(m20260808_000000_largest_accounts_record::Migration),
             Box::new(m20261008_000000_create_mints_table::Migration),
             Box::new(m20261125_000000_lz4_account_data::Migration),
+            Box::new(m20261204_000000_largest_accounts_indexes::Migration),
         ]
     }
 }

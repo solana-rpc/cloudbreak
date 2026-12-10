@@ -3,8 +3,10 @@
  * Copyright 2025-2026 Triton One Limited. All rights reserved.
  */
 
+use cloudbreak_core::modules::largest_accounts::LargestAccounts;
 use cloudbreak_core::modules::mint_cache::MintCache;
 use cloudbreak_core::modules::processed::ProcessedAccounts;
+use cloudbreak_core::modules::token_largest_accounts::TokenLargestAccounts;
 use cloudbreak_core::utils::secret::connect_database;
 use cloudbreak_core::{ApiConfig, EnvironmentInfo, TryLoadConfig};
 use futures::future;
@@ -131,15 +133,23 @@ pub async fn run(config: &str) -> cloudbreak_core::Result<()> {
     let simulation_supported = indexer_filter.supports_simulation();
     info!("simulateTransaction: supported: {}", simulation_supported);
 
-    let largest_accounts = config.largest_accounts.clone().unwrap_or_default();
-    let token_largest_accounts = config.token_largest_accounts.clone().unwrap_or_default();
+    // Both need the programs their index covers, which only the indexer's filter shows.
+    if let Some(largest_accounts) = &config.largest_accounts {
+        largest_accounts.check_required_api_modules(&config, &indexer_filter)?;
+    }
+    if let Some(token_largest_accounts) = &config.token_largest_accounts {
+        token_largest_accounts.check_required_api_modules(&indexer_filter)?;
+    }
+    let largest_accounts = LargestAccounts::from_api_config(config.largest_accounts.as_ref());
+    let token_largest_accounts =
+        TokenLargestAccounts::from_api_config(config.token_largest_accounts.as_ref());
     info!(
-        "getLargestAccounts: supported: {}",
-        largest_accounts.enabled
+        "getLargestAccounts: enabled: {}",
+        largest_accounts.is_enabled()
     );
     info!(
-        "getTokenLargestAccounts: supported: {}",
-        token_largest_accounts.enabled
+        "getTokenLargestAccounts: enabled: {}",
+        token_largest_accounts.is_enabled()
     );
 
     // Needs the section on and the Vote and Stake accounts in the index.

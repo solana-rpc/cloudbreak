@@ -9,10 +9,11 @@ use cloudbreak_core::{
     modules::{
         account_owner_map::AccountOwnerMap,
         grpc::subscribe_grpc_with_reconnection,
-        largest_accounts::{self, LargestAccountsTracker},
+        largest_accounts::LargestAccounts,
         mint_cache::MintCache,
         non_circulating::NonCirculatingTracker,
         supply::{self, SupplyTracker},
+        token_largest_accounts::TokenLargestAccounts,
     },
 };
 use sea_orm::{ConnectOptions, DatabaseConnection};
@@ -57,11 +58,14 @@ pub struct IndexerState {
     pub finalize_slot_buffer_size: Arc<Mutex<usize>>,
     /// Used to track the accounts owner
     pub accounts_owner_map: AccountOwnerMap,
-    pub largest_accounts: LargestAccountsTracker,
     pub non_circulating: NonCirculatingTracker,
     pub supply_tracker: SupplyTracker,
     /// Keeps the `mints` table for the API mint cache. No-op without `[mint-cache]`.
     pub mint_cache: MintCache,
+    /// Creates the getTokenLargestAccounts indexes. No-op without `[token-largest-accounts]`.
+    pub token_largest_accounts: TokenLargestAccounts,
+    /// Creates the getLargestAccounts indexes. No-op without `[largest-accounts]`.
+    pub largest_accounts: LargestAccounts,
 }
 
 pub async fn run(config: &str) -> CloudbreakResult<()> {
@@ -103,10 +107,6 @@ pub async fn run(config: &str) -> CloudbreakResult<()> {
         AccountOwnerMap::default()
     };
 
-    // Validates prerequisites and clears stale largest_accounts rows. Disabled
-    // tracker when neither largest-accounts section is enabled.
-    let largest_accounts = LargestAccountsTracker::from_config(&db, &config).await;
-
     // The non-circulating tracker keeps the stake map and the membership set
     // behind the getLargestAccounts class filter and the getSupply figures.
     let non_circulating = NonCirculatingTracker::from_config(&db, &config).await;
@@ -125,6 +125,25 @@ pub async fn run(config: &str) -> CloudbreakResult<()> {
     if let Some(vote_accounts) = &config.vote_accounts {
         vote_accounts.check_required_indexer_modules(&config)?;
     }
+    // getTokenLargestAccounts and getLargestAccounts read their own indexes. On a fresh database
+    // `accounts` is still empty here; the snapshot load indexes `snapshot_accounts`.
+    if let Some(token_largest_accounts) = &config.token_largest_accounts {
+        token_largest_accounts.check_required_indexer_modules(&config)?;
+    }
+    if let Some(largest_accounts) = &config.largest_accounts {
+        largest_accounts.check_required_indexer_modules(&config)?;
+    }
+    let token_largest_accounts =
+        TokenLargestAccounts::from_indexer_config(config.token_largest_accounts.as_ref());
+    let largest_accounts = LargestAccounts::from_indexer_config(config.largest_accounts.as_ref());
+    token_largest_accounts
+        .indexer()
+        .create_index(&db, "accounts")
+        .await?;
+    largest_accounts
+        .indexer()
+        .create_index(&db, "accounts")
+        .await?;
     let mint_cache = MintCache::from_indexer_config(config.mint_cache.as_ref());
 
     // Service health is tracked as a set of reasons (Startup is set until the startup snapshot is
@@ -134,9 +153,7 @@ pub async fn run(config: &str) -> CloudbreakResult<()> {
     let updated_accounts_during_startup =
         UpdatedAccountsDuringStartup::new(snapshot_processing_state.clone(), health.clone());
 
-    let (prune_slot_tx, prune_slot_rx) = tokio::sync::watch::channel(0u64);
-    // No-op when neither largest-accounts section is enabled.
-    largest_accounts::spawn_largest_accounts_pruner(db.clone(), config.clone(), prune_slot_rx);
+    let (prune_slot_tx, _) = tokio::sync::watch::channel(0u64);
 
     // The cache sweeper wakes on each finalize-slot change and evicts stale
     // unpinned entries off the block path. No-op when supply is disabled.
@@ -180,10 +197,11 @@ pub async fn run(config: &str) -> CloudbreakResult<()> {
         updated_accounts_during_startup,
         finalize_slot_buffer_size: finalize_slot_buffer_size.clone(),
         accounts_owner_map,
-        largest_accounts,
         non_circulating,
         supply_tracker,
         mint_cache,
+        token_largest_accounts,
+        largest_accounts,
     };
 
     // Used for the hash-checker to signal the main loop to stop

@@ -155,6 +155,10 @@ min-bytes-per-query = 1_048_576 # 1MB
 # when their section is present with enabled = true, and only when the co-deployed
 # indexer enables the same section. Both are commented out (disabled) by default.
 # A request for a not-enabled method returns JSON-RPC -32601 Method not found.
+# The indexer section creates the method's index; without it a request scans the
+# whole table. GLA also needs [supply] enabled, here and on the indexer.
+# The API refuses to start when the indexer does not index the programs the
+# method needs: both token programs for GTLA, an unfiltered [programs] for GLA.
 # Uncomment to enable, matching the indexer's sections.
 # [largest-accounts]
 # enabled = true

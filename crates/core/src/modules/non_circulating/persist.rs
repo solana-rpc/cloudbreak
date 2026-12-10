@@ -20,15 +20,10 @@ use tokio::time::timeout;
 const BOOTSTRAP_TIMEOUT: Duration = Duration::from_secs(60);
 
 impl NonCirculatingTracker {
-    /// Enabled when `[largest-accounts]` or `[supply]` is on, since both
-    /// classify accounts. Clears a prior run's member list so a stale list is
+    /// Enabled when `[supply]` is on. Clears a prior run's member list so a stale list is
     /// never served before the flip.
     pub async fn from_config(db: &DatabaseConnection, config: &IndexConfig) -> Self {
-        let largest_accounts_enabled = config
-            .largest_accounts
-            .as_ref()
-            .is_some_and(|section| section.enabled);
-        if !largest_accounts_enabled && !config.supply_enabled() {
+        if !config.supply_enabled() {
             return Self::default();
         }
         if config.snapshot.is_none() {
