@@ -3,12 +3,14 @@
  * Copyright 2025-2026 Triton One Limited. All rights reserved.
  */
 
--- $1 = pubkey  (bytea literal)
--- $2 = slot bound: a slot literal, or a subquery on the slots table.
+-- $1 = pubkey (bytea)
+-- $2 = slot bound, or NULL to read the slot at commitment $3 from the slots table.
 --      No row when the bound is NULL, so a missing slots entry answers no rows.
 WITH latest_slot AS (
     SELECT slot
-    FROM (SELECT $2::bigint AS slot) AS bound
+    FROM (
+        SELECT COALESCE($2::bigint, (SELECT slot FROM slots WHERE commitment = $3)) AS slot
+    ) AS bound
     WHERE slot IS NOT NULL
 ),
 
