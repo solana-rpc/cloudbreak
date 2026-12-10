@@ -13,6 +13,7 @@ use cloudbreak_core::{
         mint_cache::MintCache,
         non_circulating::NonCirculatingTracker,
         supply::{self, SupplyTracker},
+        token_accounts::TokenAccounts,
         token_largest_accounts::TokenLargestAccounts,
     },
 };
@@ -62,6 +63,7 @@ pub async fn run(
     mint_cache: MintCache,
     token_largest_accounts: TokenLargestAccounts,
     largest_accounts: LargestAccounts,
+    token_accounts: TokenAccounts,
 ) -> Result<()> {
     let start_time = Instant::now();
 
@@ -133,6 +135,10 @@ pub async fn run(
         .create_index(&database, "snapshot_accounts")
         .await?;
     largest_accounts
+        .indexer()
+        .create_index(&database, "snapshot_accounts")
+        .await?;
+    token_accounts
         .indexer()
         .create_index(&database, "snapshot_accounts")
         .await?;

@@ -165,3 +165,7 @@ min-bytes-per-query = 1_048_576 # 1MB
 
 # [token-largest-accounts]
 # enabled = true
+
+# getTokenAccounts (DAS) follows the GTLA rules and needs the indexer's [token-accounts].
+# [token-accounts]
+# enabled = true

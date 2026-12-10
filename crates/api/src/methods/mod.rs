@@ -16,6 +16,7 @@ pub mod get_multiple_accounts;
 pub mod get_program_accounts;
 pub mod get_supply;
 pub mod get_token_account_balance;
+pub mod get_token_accounts;
 pub mod get_token_accounts_by_delegate;
 pub mod get_token_accounts_by_mint;
 pub mod get_token_accounts_by_owner;

@@ -6,6 +6,7 @@
 use cloudbreak_core::modules::largest_accounts::LargestAccounts;
 use cloudbreak_core::modules::mint_cache::MintCache;
 use cloudbreak_core::modules::processed::ProcessedAccounts;
+use cloudbreak_core::modules::token_accounts::TokenAccounts;
 use cloudbreak_core::modules::token_largest_accounts::TokenLargestAccounts;
 use cloudbreak_core::utils::secret::connect_database;
 use cloudbreak_core::{ApiConfig, EnvironmentInfo, TryLoadConfig};
@@ -133,12 +134,15 @@ pub async fn run(config: &str) -> cloudbreak_core::Result<()> {
     let simulation_supported = indexer_filter.supports_simulation();
     info!("simulateTransaction: supported: {}", simulation_supported);
 
-    // Both need the programs their index covers, which only the indexer's filter shows.
+    // Each needs the programs its index covers, which only the indexer's filter shows.
     if let Some(largest_accounts) = &config.largest_accounts {
         largest_accounts.check_required_api_modules(&config, &indexer_filter)?;
     }
     if let Some(token_largest_accounts) = &config.token_largest_accounts {
         token_largest_accounts.check_required_api_modules(&indexer_filter)?;
+    }
+    if let Some(token_accounts) = &config.token_accounts {
+        token_accounts.check_required_api_modules(&indexer_filter)?;
     }
     let largest_accounts = LargestAccounts::from_api_config(config.largest_accounts.as_ref());
     let token_largest_accounts =
@@ -150,6 +154,11 @@ pub async fn run(config: &str) -> cloudbreak_core::Result<()> {
     info!(
         "getTokenLargestAccounts: enabled: {}",
         token_largest_accounts.is_enabled()
+    );
+    let token_accounts = TokenAccounts::from_api_config(config.token_accounts.as_ref());
+    info!(
+        "getTokenAccounts: enabled: {}",
+        token_accounts.api().is_enabled()
     );
 
     // Needs the section on and the Vote and Stake accounts in the index.
@@ -256,6 +265,7 @@ pub async fn run(config: &str) -> cloudbreak_core::Result<()> {
         supply_cache,
         largest_accounts,
         token_largest_accounts,
+        token_accounts,
         processed,
         mint_cache,
         big_mint_scans,
