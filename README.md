@@ -21,6 +21,7 @@ The API server exposes the following JSON-RPC methods:
 | `getTokenAccountBalance`     | Returns the `UiTokenAmount` of an SPL Token / Token-2022 account, including mint-aware decimals and UI amounts. WSOL native mint is recognised explicitly. |
 | `getTokenSupply`             | Returns the total supply of an SPL Token / Token-2022 mint as a `UiTokenAmount`, with mint-aware decimals and UI amounts.                                   |
 | `getTokenLargestAccounts`    | Returns the 20 largest token accounts of a mint. Optional; requires `[token-largest-accounts]` on both indexer and API. Reads the `token_mint_amount` indexes. See [Largest Accounts](#largest-accounts-getlargestaccounts-gettokenlargestaccounts). |
+| `getTokenAccounts`           | DAS method: a page of token accounts by `ownerAddress` and/or `mintAddress`, in pubkey order, with `page`, `before`/`after` and `cursor` pagination. Optional; requires `[token-accounts]` on both indexer and API. See [Token accounts](#token-accounts-gettokenaccounts). |
 | `getSlot`                    | Returns the current slot at the requested commitment level.                                                                                                |
 | `getHealth`                  | Returns the health status of the service.                                                                                                                  |
 | `getVersion`                 | Returns the cluster version, Agave-compatible (`{"solana-core": "<string>"}`). See note below for the composite-string format Cloudbreak uses.              |
@@ -885,6 +886,12 @@ On mainnet the `token_mint_amount` indexes take about 22 GB on `snapshot_account
 Each table walks its index from the top. The query drops a version that has a newer one at or below the commitment slot, and drops closed accounts. It returns the 20 largest by balance, ties by address descending, as Agave does. A tie at the 20th place makes the query read every account with that balance, so a mint with tens of thousands of equal balances takes hundreds of milliseconds.
 
 getTokenLargestAccounts needs the token programs (Tokenkeg / Token-2022) indexed: an unfiltered `[programs]`, or an include-list containing both. getLargestAccounts needs an unfiltered index and the `[supply]` module, on the indexer and on the API. The indexer refuses to start when a section is on and a requirement is missing. The API refuses to start when its section is on and the indexer does not index the required programs, or when `[largest-accounts]` is on without `[supply]`: a partial index would give wrong answers. Its `filter: circulating|nonCirculating` option reads the non-circulating member list that the indexer's `[supply]` keeps (see [Supply](#supply-getsupply)). Until the indexer persists the list after the snapshot load, a filtered request returns a node-unhealthy error.
+
+### Token accounts (`getTokenAccounts`)
+
+getTokenAccounts is the DAS method. It takes named params: `ownerAddress` and/or `mintAddress` (one is required), `limit` (at most 1000, default 1000), one pagination mode (`page`, or `before`/`after`, or `cursor`), `options.showZeroBalance` and an optional `commitment` (default `confirmed`). It returns DAS's `TokenAccountList`, ordered by pubkey. `total` is the size of the page, as in DAS. The response also carries `cursor` in page mode, so a client can switch to cursor pagination.
+
+`[token-accounts]` follows the getTokenLargestAccounts rules: the indexer section creates `idx_accounts_token_mint_pubkey` and `idx_snapshot_accounts_token_mint_pubkey` (a mint's token accounts by pubkey, then amount), the API section serves the method, and both need both token programs indexed. Owner queries use the existing `token_owner` indexes. A mint query walks the new index from the cursor and skips zero balances inside it, so a page costs about `limit` rows for any mint size. `page` is an offset, so page N reads the N-1 pages before it.
 
 ### Snapshot on Indexer Startup
 

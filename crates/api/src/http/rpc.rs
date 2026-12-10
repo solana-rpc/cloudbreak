@@ -25,8 +25,8 @@ use crate::http::server::{HttpHandlerResponse, ResponseBody};
 use crate::http::streaming::gpa_streaming_response_body;
 use crate::http::{
     JsonRpcRequest, JsonRpcResponse, RequestContext, RpcRequestPayload, extract_optional_param,
-    extract_param, http_status_for_error, make_error_response, make_rpc_error_response,
-    require_params,
+    extract_param, http_status_for_error, invalid_params_message, make_error_response,
+    make_rpc_error_response, require_params,
 };
 use crate::methods::get_token_accounts_by_owner::TokenAccountsFilter;
 use crate::methods::slot::RpcGetSlotConfig;
@@ -600,6 +600,48 @@ async fn process_single_request(
             metrics::CLOUDBREAK_API_REQUEST_DURATION_MS
                 .with_label_values(&[
                     "getTokenLargestAccounts",
+                    metrics::bytes_bucket(json_response.0.len() as u64),
+                ])
+                .observe(start_time.elapsed().as_millis() as f64);
+
+            json_response
+        }
+        "getTokenAccounts" => {
+            // Disabled method: clean JSON-RPC "Method not found".
+            if !state.token_accounts.api().is_enabled() {
+                return make_rpc_error_response(id, &RpcError::MethodNotFound);
+            }
+
+            let start_time = Instant::now();
+
+            // DAS takes named params; serde also reads them positionally, as DAS does.
+            let params = match serde_json::from_value(rpc_request.params.clone()) {
+                Ok(params) => params,
+                Err(e) => return make_error_response(id, -32602, invalid_params_message(e)),
+            };
+
+            let result = methods::get_token_accounts::get_token_accounts(state, params).await;
+
+            let status_label = match result.as_ref() {
+                Ok(_) => "success",
+                Err(err) => {
+                    tracing::error!(
+                        target: "api_request_errors_count",
+                        "getTokenAccounts error: {:?}",
+                        err
+                    );
+                    "error"
+                }
+            };
+            metrics::CLOUDBREAK_API_REQUESTS_TOTAL
+                .with_label_values(&["getTokenAccounts", status_label])
+                .inc();
+
+            let json_response = json_serialize_response(id, result, ctx).await;
+
+            metrics::CLOUDBREAK_API_REQUEST_DURATION_MS
+                .with_label_values(&[
+                    "getTokenAccounts",
                     metrics::bytes_bucket(json_response.0.len() as u64),
                 ])
                 .observe(start_time.elapsed().as_millis() as f64);

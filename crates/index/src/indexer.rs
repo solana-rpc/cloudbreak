@@ -13,6 +13,7 @@ use cloudbreak_core::{
         mint_cache::MintCache,
         non_circulating::NonCirculatingTracker,
         supply::{self, SupplyTracker},
+        token_accounts::TokenAccounts,
         token_largest_accounts::TokenLargestAccounts,
     },
 };
@@ -64,6 +65,8 @@ pub struct IndexerState {
     pub mint_cache: MintCache,
     /// Creates the getTokenLargestAccounts indexes. No-op without `[token-largest-accounts]`.
     pub token_largest_accounts: TokenLargestAccounts,
+    /// Creates the getTokenAccounts indexes. No-op without `[token-accounts]`.
+    pub token_accounts: TokenAccounts,
     /// Creates the getLargestAccounts indexes. No-op without `[largest-accounts]`.
     pub largest_accounts: LargestAccounts,
 }
@@ -133,6 +136,9 @@ pub async fn run(config: &str) -> CloudbreakResult<()> {
     if let Some(largest_accounts) = &config.largest_accounts {
         largest_accounts.check_required_indexer_modules(&config)?;
     }
+    if let Some(token_accounts) = &config.token_accounts {
+        token_accounts.check_required_indexer_modules(&config)?;
+    }
     let token_largest_accounts =
         TokenLargestAccounts::from_indexer_config(config.token_largest_accounts.as_ref());
     let largest_accounts = LargestAccounts::from_indexer_config(config.largest_accounts.as_ref());
@@ -141,6 +147,11 @@ pub async fn run(config: &str) -> CloudbreakResult<()> {
         .create_index(&db, "accounts")
         .await?;
     largest_accounts
+        .indexer()
+        .create_index(&db, "accounts")
+        .await?;
+    let token_accounts = TokenAccounts::from_indexer_config(config.token_accounts.as_ref());
+    token_accounts
         .indexer()
         .create_index(&db, "accounts")
         .await?;
@@ -202,6 +213,7 @@ pub async fn run(config: &str) -> CloudbreakResult<()> {
         mint_cache,
         token_largest_accounts,
         largest_accounts,
+        token_accounts,
     };
 
     // Used for the hash-checker to signal the main loop to stop

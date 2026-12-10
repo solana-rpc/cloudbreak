@@ -53,3 +53,8 @@ span-filter = ["gpa_rpc", "gpa_db", "gpa_encode"]
 
 # [token-largest-accounts]
 # enabled = true
+
+# getTokenAccounts (DAS) follows the same rules: both token programs indexed, and the
+# indexer's [token-accounts] for mint queries. Owner queries use the existing token indexes.
+# [token-accounts]
+# enabled = true

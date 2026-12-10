@@ -434,6 +434,9 @@ pub struct IndexConfig {
     /// Creates the `token_mint_amount` indexes that getTokenLargestAccounts reads.
     #[serde(rename = "token-largest-accounts", default)]
     pub token_largest_accounts: Option<TokenLargestAccountsConfig>,
+    /// Creates the `token_mint_pubkey` indexes that getTokenAccounts reads for a mint.
+    #[serde(rename = "token-accounts", default)]
+    pub token_accounts: Option<TokenAccountsConfig>,
     /// Finalized slots between cleanup drains. 1 drains every slot.
     #[serde(
         rename = "cleanup-interval-slots",
@@ -537,6 +540,35 @@ impl TokenLargestAccountsConfig {
         anyhow::ensure!(
             config.programs.supports_token_largest_accounts(),
             "token-largest-accounts requires both token programs in the [programs] filter"
+        );
+        Ok(())
+    }
+}
+
+/// `[token-accounts]` (`getTokenAccounts`). Off unless it is present with `enabled = true`. The
+/// indexer creates the `token_mint_pubkey` indexes; the API serves the method.
+#[derive(Deserialize, Debug, Clone, Default)]
+#[serde(deny_unknown_fields)]
+pub struct TokenAccountsConfig {
+    #[serde(default)]
+    pub enabled: bool,
+}
+
+impl TokenAccountsConfig {
+    /// On the API, the indexer must index both token programs, or a page misses accounts.
+    pub fn check_required_api_modules(&self, indexer_filter: &AccountSelectorConfig) -> Result<()> {
+        anyhow::ensure!(
+            !self.enabled || indexer_filter.supports_token_largest_accounts(),
+            "token-accounts requires the indexer to index both token programs"
+        );
+        Ok(())
+    }
+
+    /// On the indexer, the index holds the token accounts of both token programs.
+    pub fn check_required_indexer_modules(&self, config: &IndexConfig) -> Result<()> {
+        anyhow::ensure!(
+            !self.enabled || config.programs.supports_token_largest_accounts(),
+            "token-accounts requires both token programs in the [programs] filter"
         );
         Ok(())
     }
@@ -855,6 +887,10 @@ pub struct ApiConfig {
     /// `enabled = true`. Enable it only with the indexer's `[token-largest-accounts]`.
     #[serde(rename = "token-largest-accounts", default)]
     pub token_largest_accounts: Option<TokenLargestAccountsConfig>,
+    /// The API serves `getTokenAccounts` when this section is present with `enabled = true`.
+    /// Enable it only with the indexer's `[token-accounts]`.
+    #[serde(rename = "token-accounts", default)]
+    pub token_accounts: Option<TokenAccountsConfig>,
     /// The API gRPC feed: blocks with accounts at processed commitment. Required by
     /// `[processed-accounts]` and `[mint-cache]`.
     #[serde(default)]
@@ -2391,6 +2427,37 @@ url = "postgres://localhost/cloudbreak"
         off.check_required_api_modules(&stake).unwrap();
         let off = LargestAccountsConfig { enabled: false };
         off.check_required_api_modules(&config, &stake).unwrap();
+    }
+
+    #[test]
+    fn token_accounts_section_needs_both_token_programs() {
+        use crate::utils::token::{LEGACY_TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID};
+        let mut config: IndexConfig = toml::from_str(&format!(
+            "{}\n[token-accounts]\nenabled = true\n",
+            include_str!("../../../example.cloudbreak.index.toml")
+        ))
+        .unwrap();
+        let gta = config.token_accounts.clone().unwrap();
+        // The example filters [programs] to Stake.
+        let err = gta
+            .check_required_indexer_modules(&config)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("both token programs"), "{err}");
+        assert!(gta.check_required_api_modules(&config.programs).is_err());
+        config.programs.include = vec![
+            PubkeyDef(LEGACY_TOKEN_PROGRAM_ID),
+            PubkeyDef(TOKEN_2022_PROGRAM_ID),
+        ];
+        gta.check_required_indexer_modules(&config).unwrap();
+        gta.check_required_api_modules(&config.programs).unwrap();
+        // A disabled section checks nothing.
+        let off = TokenAccountsConfig { enabled: false };
+        off.check_required_api_modules(&AccountSelectorConfig {
+            include: vec![PubkeyDef(STAKE_PROGRAM_ID)],
+            ..Default::default()
+        })
+        .unwrap();
     }
 
     #[test]

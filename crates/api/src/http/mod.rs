@@ -18,6 +18,7 @@ use agave_feature_set::FeatureSet;
 use cloudbreak_core::modules::largest_accounts::LargestAccounts;
 use cloudbreak_core::modules::mint_cache::MintCache;
 use cloudbreak_core::modules::processed::ProcessedAccounts;
+use cloudbreak_core::modules::token_accounts::TokenAccounts;
 use cloudbreak_core::modules::token_largest_accounts::TokenLargestAccounts;
 use cloudbreak_core::{
     AccountSelectorConfig, ProcessedCommitmentBehavior, UnhealthyResponseBehavior,
@@ -127,6 +128,8 @@ pub struct CloudbreakRpcState {
     pub largest_accounts: LargestAccounts,
     /// The `[token-largest-accounts]` handle. The disabled handle answers -32601 Method not found.
     pub token_largest_accounts: TokenLargestAccounts,
+    /// The `[token-accounts]` handle. The disabled handle answers -32601 Method not found.
+    pub token_accounts: TokenAccounts,
     /// The `[processed-accounts]` handle. The disabled handle routes every
     /// request through `resolve_commitment`.
     pub processed: ProcessedAccounts,
@@ -159,6 +162,7 @@ impl CloudbreakRpcState {
         supply_cache: SharedSupplySnapshot,
         largest_accounts: LargestAccounts,
         token_largest_accounts: TokenLargestAccounts,
+        token_accounts: TokenAccounts,
         processed: ProcessedAccounts,
         mint_cache: MintCache,
         big_mint_scans: BigMintScans,
@@ -185,6 +189,7 @@ impl CloudbreakRpcState {
             feature_set_cache: Arc::new(RwLock::new(None)),
             largest_accounts,
             token_largest_accounts,
+            token_accounts,
             processed,
             mint_cache,
             big_mint_scans,
