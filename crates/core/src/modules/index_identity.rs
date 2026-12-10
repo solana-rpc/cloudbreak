@@ -22,7 +22,9 @@
 //! approximately (see the query tracker's `variety` module); the fingerprint for
 //! that is produced by [`IndexIdentity::value_fingerprint`].
 
-use crate::modules::rpc_filter_type::{RpcFilterType, RpcProgramAccountsConfig};
+use crate::modules::rpc_filter_type::{
+    MAX_ACCOUNT_DATA_LEN, RpcFilterType, RpcProgramAccountsConfig,
+};
 use serde::{Deserialize, Serialize};
 use solana_pubkey::Pubkey;
 
@@ -82,6 +84,10 @@ impl IndexIdentity {
                 RpcFilterType::DataSize(size) => datasize = Some(*size),
                 RpcFilterType::Memcmp(memcmp) => {
                     let bytes = memcmp.bytes()?;
+                    // Such a filter matches no account, so it is not worth an index.
+                    if memcmp.offset() > MAX_ACCOUNT_DATA_LEN {
+                        return None;
+                    }
                     offsets_lengths.push((memcmp.offset() as u64, bytes.len() as u64));
                 }
                 // Not index-defining: state marker and value comparisons.
@@ -177,7 +183,9 @@ impl IndexIdentity {
             .filter
             .offsets_lengths
             .iter()
-            .map(|(offset, length)| format!("substring(data, {}, {})", offset + 1, length))
+            .map(|(offset, length)| {
+                format!("substring(data, {}, {})", offset.saturating_add(1), length)
+            })
             .collect();
         columns.push("slot".to_string());
 

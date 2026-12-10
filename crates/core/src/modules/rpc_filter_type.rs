@@ -89,6 +89,18 @@ impl RpcFilterError {
     }
 }
 
+/// Largest account data Solana allows; no filter offset past it can match.
+pub const MAX_ACCOUNT_DATA_LEN: usize = 10 * 1024 * 1024;
+
+/// Reads `N` bytes at `offset`, or fails when any of them is past the end of `data`.
+fn read_le<const N: usize>(data: &[u8], offset: usize) -> Result<[u8; N], RpcFilterError> {
+    offset
+        .checked_add(N)
+        .and_then(|end| data.get(offset..end))
+        .and_then(|bytes| bytes.try_into().ok())
+        .ok_or(RpcFilterError::InvalidValueCmp)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ValueCmp {
     pub left: Operand,
@@ -138,43 +150,19 @@ impl ValueCmp {
         match o {
             Operand::Mem { offset, value_type } => match value_type {
                 ValueType::U8 => {
-                    if *offset >= data.len() {
-                        return Err(RpcFilterError::InvalidValueCmp);
-                    }
-
-                    Ok(WrappedValueType::U8(data[*offset]))
+                    read_le(data, *offset).map(|b: [u8; 1]| WrappedValueType::U8(b[0]))
                 }
                 ValueType::U16 => {
-                    if *offset + 1 >= data.len() {
-                        return Err(RpcFilterError::InvalidValueCmp);
-                    }
-                    Ok(WrappedValueType::U16(u16::from_le_bytes(
-                        data[*offset..*offset + 2].try_into().unwrap(),
-                    )))
+                    read_le(data, *offset).map(|b| WrappedValueType::U16(u16::from_le_bytes(b)))
                 }
                 ValueType::U32 => {
-                    if *offset + 3 >= data.len() {
-                        return Err(RpcFilterError::InvalidValueCmp);
-                    }
-                    Ok(WrappedValueType::U32(u32::from_le_bytes(
-                        data[*offset..*offset + 4].try_into().unwrap(),
-                    )))
+                    read_le(data, *offset).map(|b| WrappedValueType::U32(u32::from_le_bytes(b)))
                 }
                 ValueType::U64 => {
-                    if *offset + 7 >= data.len() {
-                        return Err(RpcFilterError::InvalidValueCmp);
-                    }
-                    Ok(WrappedValueType::U64(u64::from_le_bytes(
-                        data[*offset..*offset + 8].try_into().unwrap(),
-                    )))
+                    read_le(data, *offset).map(|b| WrappedValueType::U64(u64::from_le_bytes(b)))
                 }
                 ValueType::U128 => {
-                    if *offset + 15 >= data.len() {
-                        return Err(RpcFilterError::InvalidValueCmp);
-                    }
-                    Ok(WrappedValueType::U128(u128::from_le_bytes(
-                        data[*offset..*offset + 16].try_into().unwrap(),
-                    )))
+                    read_le(data, *offset).map(|b| WrappedValueType::U128(u128::from_le_bytes(b)))
                 }
             },
             _ => Err(RpcFilterError::InvalidValueCmp),

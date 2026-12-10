@@ -256,7 +256,7 @@ fn probe_query(identity: &IndexIdentity, table: &str, example: &HashMap<u64, Vec
         };
         clauses.push(format!(
             "substring(data, {}, {length}) = '\\x{value_hex}'::bytea",
-            offset + 1
+            offset.saturating_add(1)
         ));
     }
     format!("SELECT 1 FROM {table} WHERE {}", clauses.join(" AND "))

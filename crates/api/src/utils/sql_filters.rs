@@ -5,7 +5,7 @@
 
 //! Translates gPA filters into SQL predicates on `accounts` and `snapshot_accounts`.
 
-use cloudbreak_core::modules::rpc_filter_type::{Memcmp, RpcFilterType};
+use cloudbreak_core::modules::rpc_filter_type::{MAX_ACCOUNT_DATA_LEN, Memcmp, RpcFilterType};
 use solana_pubkey::Pubkey;
 
 use crate::error::RpcError;
@@ -182,6 +182,11 @@ fn filter_sql(
             let bytes = memcmp.bytes()?.to_vec();
             let offset = memcmp.offset();
 
+            // Agave matches nothing past the end of the data; no account is longer than the cap.
+            if offset > MAX_ACCOUNT_DATA_LEN {
+                return Some(("FALSE".to_string(), Vec::new()));
+            }
+
             if token_program {
                 if offset == TOKEN_ACCOUNT_OWNER_OFFSET && bytes.len() == 32 {
                     return Some((format!("{table}.token_owner = ${param}"), vec![bytes]));
@@ -206,6 +211,11 @@ fn filter_sql(
                         Vec::new(),
                     ));
                 }
+            }
+
+            // An empty memcmp matches when the offset is within the data, as in Agave.
+            if bytes.is_empty() {
+                return Some((format!("length({table}.data) >= {offset}"), Vec::new()));
             }
 
             Some((
@@ -244,6 +254,13 @@ mod tests {
 
     fn memcmp(offset: usize, bytes: &[u8]) -> RpcFilterType {
         RpcFilterType::Memcmp(Memcmp::new_raw_bytes(offset, bytes.to_vec()))
+    }
+
+    #[test]
+    fn memcmp_offsets_follow_agave() {
+        assert_eq!(sql(memcmp(usize::MAX, &[1]), false), "FALSE");
+        assert_eq!(sql(memcmp(MAX_ACCOUNT_DATA_LEN + 1, &[1]), true), "FALSE");
+        assert_eq!(sql(memcmp(7, &[]), false), "length(accounts.data) >= 7");
     }
 
     #[test]
