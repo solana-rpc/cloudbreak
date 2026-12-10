@@ -1,0 +1,46 @@
+[package]
+name = "cloudbreak-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+# Its own workspace, so normal builds, `cargo deny` and the root lock file never see it.
+[workspace]
+members = ["."]
+
+[dependencies]
+arbitrary = "1.4.1"
+base64 = "0.22"
+bs58 = "0.5.1"
+cloudbreak-core = { path = "../crates/core" }
+libfuzzer-sys = "0.4.10"
+serde_json = "1.0.143"
+solana-account-decoder = { version = "=4.5.0", features = ["agave-unstable-api"] }
+solana-pubkey = "4.4.0"
+solana-rpc-client-api = "=4.5.0"
+spl-token-2022-interface = "4.0.0"
+
+[[bin]]
+name = "value_cmp"
+path = "fuzz_targets/value_cmp.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "index_identity"
+path = "fuzz_targets/index_identity.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mint_ui_amount"
+path = "fuzz_targets/mint_ui_amount.rs"
+test = false
+doc = false
+bench = false
