@@ -8,6 +8,8 @@ use solana_account_decoder_client_types::token::UiTokenAmount;
 use solana_commitment_config::CommitmentConfig;
 use solana_pubkey::Pubkey;
 use solana_rpc_client_api::response::Response as RpcResponse;
+use spl_token_2022::extension::StateWithExtensions;
+use spl_token_2022::state::Account as TokenAccount;
 
 use crate::error::RpcError;
 use crate::http::CloudbreakRpcState;
@@ -71,27 +73,7 @@ pub async fn get_token_account_balance(
         });
     }
 
-    // Amount: u64 LE at bytes 64..72 of the token account data. Shorter data
-    // yields fewer bytes, as SUBSTRING does, and fails the conversion below.
-    let amount_bytes = sql_substring(&account.data, 64, 8);
-    let amount_array: [u8; 8] = amount_bytes.try_into().map_err(|_| {
-        tracing::error!(
-            "getTokenAccountBalance: unexpected amount length {} for pubkey {}",
-            amount_bytes.len(),
-            pubkey
-        );
-        RpcError::InternalError
-    })?;
-    let amount = u64::from_le_bytes(amount_array);
-
-    // Mint pubkey from bytes 0..32 of the token account data.
-    let mint_pubkey = Pubkey::try_from(sql_substring(&account.data, 0, 32)).map_err(|_| {
-        tracing::error!(
-            "getTokenAccountBalance: invalid token mint for pubkey {}",
-            pubkey
-        );
-        RpcError::InternalError
-    })?;
+    let (amount, mint_pubkey) = unpack_token_account(&pubkey, &account.data)?;
 
     // Empty mint data means the mint row is missing or closed. WSOL needs none:
     // `MintState::from_mint` hardcodes its decimals.
@@ -119,21 +101,95 @@ pub async fn get_token_account_balance(
     })
 }
 
-/// The bytes `SUBSTRING(data FROM start + 1 FOR len)` returns: shorter when data ends early.
-fn sql_substring(data: &[u8], start: usize, len: usize) -> &[u8] {
-    let end = (start + len).min(data.len());
-    &data[start.min(end)..end]
+/// Amount and mint of a Token or Token-2022 account, unpacked as Agave unpacks it.
+/// A mint, a multisig or an uninitialized account is not a token account.
+fn unpack_token_account(pubkey: &Pubkey, data: &[u8]) -> Result<(u64, Pubkey), RpcError> {
+    let account = StateWithExtensions::<TokenAccount>::unpack(data).map_err(|_| {
+        RpcError::NotATokenAccount {
+            pubkey: pubkey.to_string(),
+        }
+    })?;
+    Ok((account.base.amount, account.base.mint))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use spl_token_2022::extension::immutable_owner::ImmutableOwner;
+    use spl_token_2022::extension::{
+        BaseStateWithExtensionsMut, ExtensionType, StateWithExtensionsMut,
+    };
+    use spl_token_2022::state::AccountState;
+
+    const MINT_LEN: usize = 82;
+    const TOKEN_ACCOUNT_LEN: usize = 165;
+    const MULTISIG_LEN: usize = 355;
+
+    /// An initialized token account of `mint` holding `amount`, with `extensions`.
+    fn token_account(mint: Pubkey, amount: u64, extensions: &[ExtensionType]) -> Vec<u8> {
+        let len = ExtensionType::try_calculate_account_len::<TokenAccount>(extensions).unwrap();
+        let mut data = vec![0u8; len];
+        let mut state =
+            StateWithExtensionsMut::<TokenAccount>::unpack_uninitialized(&mut data).unwrap();
+        for extension in extensions {
+            match extension {
+                ExtensionType::ImmutableOwner => {
+                    state.init_extension::<ImmutableOwner>(true).unwrap();
+                }
+                other => panic!("unsupported test extension {other:?}"),
+            }
+        }
+        state.base.mint = mint;
+        state.base.amount = amount;
+        state.base.state = AccountState::Initialized;
+        state.pack_base();
+        if !extensions.is_empty() {
+            state.init_account_type().unwrap();
+        }
+        data
+    }
+
+    fn assert_not_a_token_account(data: &[u8]) {
+        let result = unpack_token_account(&Pubkey::new_unique(), data);
+        assert!(
+            matches!(result, Err(RpcError::NotATokenAccount { .. })),
+            "{result:?}"
+        );
+    }
 
     #[test]
-    fn sql_substring_matches_postgres_on_short_data() {
-        let data = [1u8, 2, 3, 4, 5];
-        assert_eq!(sql_substring(&data, 1, 2), &[2, 3]);
-        assert_eq!(sql_substring(&data, 3, 8), &[4, 5]);
-        assert!(sql_substring(&data, 64, 8).is_empty());
+    fn unpacks_a_legacy_token_account() {
+        let mint = Pubkey::new_unique();
+        let data = token_account(mint, 42, &[]);
+        assert_eq!(data.len(), TOKEN_ACCOUNT_LEN);
+        let unpacked = unpack_token_account(&Pubkey::new_unique(), &data).unwrap();
+        assert_eq!(unpacked, (42, mint));
+    }
+
+    #[test]
+    fn unpacks_a_token_2022_account_with_extensions() {
+        let mint = Pubkey::new_unique();
+        let data = token_account(mint, 7, &[ExtensionType::ImmutableOwner]);
+        assert!(data.len() > TOKEN_ACCOUNT_LEN);
+        let unpacked = unpack_token_account(&Pubkey::new_unique(), &data).unwrap();
+        assert_eq!(unpacked, (7, mint));
+    }
+
+    #[test]
+    fn rejects_accounts_that_are_not_token_accounts() {
+        let mut mint = vec![0u8; MINT_LEN];
+        mint[44] = 6;
+        mint[45] = 1;
+        assert_not_a_token_account(&mint);
+
+        let mut multisig = vec![0u8; MULTISIG_LEN];
+        multisig[0..3].copy_from_slice(&[1, 1, 1]);
+        assert_not_a_token_account(&multisig);
+
+        let mut uninitialized = token_account(Pubkey::new_unique(), 1, &[]);
+        uninitialized[108] = AccountState::Uninitialized as u8;
+        assert_not_a_token_account(&uninitialized);
+
+        assert_not_a_token_account(&[]);
     }
 }
