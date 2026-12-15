@@ -61,11 +61,14 @@ pub async fn get_balance(
     // The slot bound is the blocks anchor, or NULL for the slot at the commitment.
     let slot_bound = read.blocks.as_ref().map(|blocks| blocks.anchor_slot as i64);
 
-    let sql_template = include_str!("../db/getBalance.sql");
+    let sql_template = state
+        .accounts_owner_map
+        .api()
+        .account_sql(include_str!("../db/getBalance.sql"));
     let traceparent = db_query::traceparent_comment();
     let sql = match &traceparent {
         Some(comment) => format!("{comment} {sql_template}"),
-        None => sql_template.to_string(),
+        None => sql_template.into_owned(),
     };
 
     tracing::debug!(target: "get_balance_sql", "## sql: {}", sql);

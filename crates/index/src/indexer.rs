@@ -72,6 +72,7 @@ pub async fn run(config: &str) -> CloudbreakResult<()> {
     panic_handler::start();
 
     let config = IndexConfig::try_load(config)?;
+    config.check_programs_filter_requires_owner_map()?;
 
     rustls::crypto::aws_lc_rs::default_provider()
         .install_default()
@@ -101,11 +102,11 @@ pub async fn run(config: &str) -> CloudbreakResult<()> {
     let finalize_slot_buffer_size = Arc::new(Mutex::new(0));
 
     let query_timeout = Duration::from_secs(config.database.save_block_queries_timeout);
-    let accounts_owner_map = if config.accounts_owner_map_enabled {
-        AccountOwnerMap::new(db.clone(), query_timeout)
-    } else {
-        AccountOwnerMap::default()
-    };
+    let accounts_owner_map = AccountOwnerMap::from_indexer_config(
+        config.accounts_owner_map.as_ref(),
+        db.clone(),
+        query_timeout,
+    );
 
     // The non-circulating tracker keeps the stake map and the membership set
     // behind the getLargestAccounts class filter and the getSupply figures.

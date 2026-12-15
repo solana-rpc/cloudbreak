@@ -45,6 +45,7 @@ latest_account AS (
                     accounts.pubkey = input.pubkey
                     AND accounts.slot <= $2
                 ORDER BY accounts.slot DESC
+                -- {owner_tie_break}
                 LIMIT 1
             )
             UNION ALL

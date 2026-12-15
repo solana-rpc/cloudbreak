@@ -3,6 +3,7 @@
  * Copyright 2025-2026 Triton One Limited. All rights reserved.
  */
 
+use cloudbreak_core::modules::account_owner_map::AccountOwnerMap;
 use cloudbreak_core::modules::largest_accounts::LargestAccounts;
 use cloudbreak_core::modules::mint_cache::MintCache;
 use cloudbreak_core::modules::processed::ProcessedAccounts;
@@ -234,6 +235,11 @@ pub async fn run(config: &str) -> cloudbreak_core::Result<()> {
     info!("gpa cache grpc feed: enabled: {}", gpa_feed.is_enabled());
     let big_mint_scans = BigMintScans::from_config(config.big_mint_scans.as_ref());
     info!("big mint scans: enabled: {}", big_mint_scans.is_enabled());
+    let accounts_owner_map = AccountOwnerMap::from_api_config(config.accounts_owner_map.as_ref());
+    info!(
+        "accounts owner map: enabled: {}",
+        accounts_owner_map.is_enabled()
+    );
 
     let state = CloudbreakRpcState::new(
         database,
@@ -259,6 +265,7 @@ pub async fn run(config: &str) -> cloudbreak_core::Result<()> {
         processed,
         mint_cache,
         big_mint_scans,
+        accounts_owner_map,
     );
 
     info!("Server is starting...");

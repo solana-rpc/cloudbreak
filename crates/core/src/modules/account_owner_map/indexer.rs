@@ -3,19 +3,8 @@
  * Copyright 2025-2026 Triton One Limited. All rights reserved.
  */
 
-//! Optional module that maintains an in-memory cache mapping accounts to their
-//! owners and the slot at which the mapping was **first** updated (by default the
-//! account is only updated when the owner changes, so the slot will be the first seen
-//! for the current owner).
-//!
-//! Main use cases:
-//! - Simplifies the closed-accounts insertion SQL by already knowing each
-//!   account's owner at the time of closure.
-//! - Enables account-owner-change detection for use cases where tracking
-//!   ownership transitions is relevant.
-//!
-//! TODO: This cache could potentially be used to speed up snapshot
-//! deduplication at startup.
+//! The indexer half of the owner map: the in-memory map of accounts to their owners and the
+//! closed-account masks it writes.
 
 use sea_orm::{ConnectionTrait, DatabaseConnection, ExecResult, Statement, Value};
 use solana_pubkey::Pubkey;
@@ -26,23 +15,24 @@ use std::{
 };
 use tokio::time::timeout;
 
+use crate::config::AccountsOwnerMapConfig;
+
 pub static ACCOUNTS_OWNER_MAP: OnceLock<Arc<RwLock<HashMap<Pubkey, AccountOwnerItem>>>> =
     OnceLock::new();
 
-/// Map of accounts to their owners and the slot at which the mapping was **first** updated
-///
-/// Handles internally optional behavior, so it can be used even if the module is disabled
-/// and it will be a no-op.
+/// Map of accounts to their owners and the slot at which the mapping was **first** updated.
+/// A null-object handle: the default handle is disabled and its methods do nothing.
 #[derive(Clone, Default)]
-pub struct AccountOwnerMap {
-    /// If set to `None`, it will efectivelly make the module a no-op
-    accounts: Option<Arc<RwLock<HashMap<Pubkey, AccountOwnerItem>>>>,
+pub struct AccountOwnerMapIndexer(Option<Arc<Inner>>);
+
+struct Inner {
+    accounts: Arc<RwLock<HashMap<Pubkey, AccountOwnerItem>>>,
     db: DatabaseConnection,
     query_timeout: Duration,
     /// List of (pubkey, owner) pairs that have changed their owner for a given slot
     /// This saves the old owner being overwritten so can later insert a mock "closed account" mask
     /// for the old owner.
-    changed_owners: Arc<Mutex<HashMap<u64, Vec<ChangedOwner>>>>,
+    changed_owners: Mutex<HashMap<u64, Vec<ChangedOwner>>>,
 }
 
 #[derive(Clone, Debug)]
@@ -59,24 +49,33 @@ pub struct AccountOwnerItem {
     pub slot: u64,
 }
 
-impl AccountOwnerMap {
-    pub fn new(db: DatabaseConnection, query_timeout: Duration) -> Self {
+impl AccountOwnerMapIndexer {
+    /// The disabled handle when the section is absent or `enabled = false`.
+    pub fn from_config(
+        config: Option<&AccountsOwnerMapConfig>,
+        db: DatabaseConnection,
+        query_timeout: Duration,
+    ) -> Self {
+        if !config.is_some_and(|config| config.enabled) {
+            return Self::default();
+        }
+
         let accounts = Arc::new(RwLock::new(HashMap::new()));
 
         ACCOUNTS_OWNER_MAP
             .set(accounts.clone())
             .expect("ACCOUNTS_OWNER_MAP already set");
 
-        Self {
-            accounts: Some(accounts),
+        Self(Some(Arc::new(Inner {
+            accounts,
             db,
             query_timeout,
-            changed_owners: Arc::new(Mutex::new(HashMap::new())),
-        }
+            changed_owners: Mutex::new(HashMap::new()),
+        })))
     }
 
     pub fn is_enabled(&self) -> bool {
-        self.accounts.is_some()
+        self.0.is_some()
     }
 
     /// Inserts the account or updates the owner if the account already exists
@@ -85,7 +84,8 @@ impl AccountOwnerMap {
     ///
     /// It will only require a write lock if the account owner has changed or the account doesn't exist.
     pub fn upsert_account(&self, pubkey: &Vec<u8>, owner: &Vec<u8>, slot: u64) {
-        if let Some(accounts) = &self.accounts {
+        if let Some(inner) = &self.0 {
+            let accounts = &inner.accounts;
             let pubkey = Pubkey::try_from(pubkey.as_slice()).unwrap();
             let owner = Pubkey::try_from(owner.as_slice()).unwrap();
 
@@ -100,7 +100,8 @@ impl AccountOwnerMap {
                 // Safety check on the slot is to ensure that we don't overwrite a more recent slot with a older one
                 if existing_owner != owner && existing_slot < slot {
                     // Add the (pubkey, owner) pair to the changed_owners map
-                    self.changed_owners
+                    inner
+                        .changed_owners
                         .lock()
                         .expect("Failed to lock changed_owners")
                         .entry(slot)
@@ -136,8 +137,11 @@ impl AccountOwnerMap {
     ) -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
         let mut pubkeys = Vec::new();
         let mut owners = Vec::new();
-        if let Some(accounts) = &self.accounts {
-            let map = accounts.read().expect("Failed to read accounts");
+        let Some(inner) = &self.0 else {
+            return (pubkeys, owners);
+        };
+        {
+            let map = inner.accounts.read().expect("Failed to read accounts");
             for pubkey_bytes in closed_accounts {
                 let pubkey = Pubkey::try_from(pubkey_bytes.as_slice()).unwrap();
                 if let Some(item) = map.get(&pubkey) {
@@ -146,7 +150,7 @@ impl AccountOwnerMap {
                 }
             }
         }
-        if let Some(changed) = self
+        if let Some(changed) = inner
             .changed_owners
             .lock()
             .expect("Failed to lock changed_owners")
@@ -170,10 +174,10 @@ impl AccountOwnerMap {
         closed_accounts: Vec<Vec<u8>>,
         slot: u64,
     ) -> Result<ExecResult, sea_orm::DbErr> {
-        let accounts = self.accounts.as_ref().expect("AccountOwnerMap not enabled");
+        let inner = self.0.as_ref().expect("AccountOwnerMap not enabled");
 
         let (mut pubkeys, mut owners) = {
-            let mut map = accounts.write().expect("Failed to write accounts");
+            let mut map = inner.accounts.write().expect("Failed to write accounts");
             let mut pubkeys = Vec::with_capacity(closed_accounts.len());
             let mut owners = Vec::with_capacity(closed_accounts.len());
 
@@ -193,7 +197,7 @@ impl AccountOwnerMap {
         // If there is accounts that have changed their owner for this slot, we need to insert a mock
         //  "closed account" mask for the old owner
         let changed_owners_for_slot = {
-            let mut guard = self
+            let mut guard = inner
                 .changed_owners
                 .lock()
                 .expect("Failed to lock changed_owners");
@@ -208,9 +212,9 @@ impl AccountOwnerMap {
             }
         }
 
-        let db = self.db.clone();
-        let insert_closed_account_sql = include_str!("../db/insertClosedAccountWithMap.sql");
-        let query_timeout = self.query_timeout;
+        let db = inner.db.clone();
+        let insert_closed_account_sql = include_str!("../../db/insertClosedAccountWithMap.sql");
+        let query_timeout = inner.query_timeout;
 
         let query = db.execute(Statement::from_sql_and_values(
             sea_orm::DatabaseBackend::Postgres,
@@ -247,8 +251,8 @@ impl AccountOwnerMap {
     }
 
     pub fn get_owner(&self, pubkey: &Pubkey) -> Option<Pubkey> {
-        let accounts = self.accounts.as_ref()?;
-        let guard = accounts.read().expect("Failed to read accounts");
+        let inner = self.0.as_ref()?;
+        let guard = inner.accounts.read().expect("Failed to read accounts");
         guard.get(pubkey).map(|item| item.owner)
     }
 
@@ -257,8 +261,8 @@ impl AccountOwnerMap {
     pub fn check_updated_account_owner(&self, pubkey: Pubkey, owner: Pubkey, slot: u64) -> bool {
         let mut owner_changed = false;
 
-        if let Some(accounts) = &self.accounts {
-            let guard = accounts.read().expect("Failed to read accounts");
+        if let Some(inner) = &self.0 {
+            let guard = inner.accounts.read().expect("Failed to read accounts");
             if let Some(item) = guard.get(&pubkey)
                 && (item.owner != owner && item.slot < slot)
             {
@@ -275,7 +279,7 @@ impl AccountOwnerMap {
     ///
     /// Note: If the owner has changed, but it's still a tracked one, there is no need to delete the account,
     /// only update the owner and slot (because finalize_slot will delete old versions for all owners), but
-    /// we still need to insert a mock "closed account" mask for the old owner (this is handled by the [`Self::changed_owners`] field).
+    /// we still need to insert a mock "closed account" mask for the old owner (this is handled by the `changed_owners` field).
     pub fn account_to_be_deleted(
         &self,
         pubkey: &Vec<u8>,
@@ -317,12 +321,43 @@ impl AccountOwnerMap {
 
         match accounts {
             Some(accounts) => {
-                let (bytes, items) = AccountOwnerMap::get_map_size(accounts);
+                let (bytes, items) = Self::get_map_size(accounts);
 
                 let mb = bytes as f64 / 1024.0 / 1024.0;
                 format!("AccountOwnerMap: {:.2} MB, {} items", mb, items)
             }
             None => "AccountOwnerMap: not initialized".to_string(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn disabled_handle_does_nothing() {
+        let pubkey = Pubkey::new_unique().to_bytes().to_vec();
+        let owner = Pubkey::new_unique().to_bytes().to_vec();
+        for config in [None, Some(AccountsOwnerMapConfig { enabled: false })] {
+            let handle = AccountOwnerMapIndexer::from_config(
+                config.as_ref(),
+                DatabaseConnection::default(),
+                Duration::from_secs(1),
+            );
+            assert!(!handle.is_enabled());
+            handle.upsert_account(&pubkey, &owner, 1);
+            let other = Pubkey::new_unique().to_bytes().to_vec();
+            assert!(!handle.account_to_be_deleted(&pubkey, &other, 2, false));
+            assert_eq!(
+                handle.closed_cleanup_pairs(std::slice::from_ref(&pubkey), 2),
+                (Vec::new(), Vec::new())
+            );
+            assert!(
+                handle
+                    .get_owner(&Pubkey::try_from(pubkey.as_slice()).unwrap())
+                    .is_none()
+            );
         }
     }
 }

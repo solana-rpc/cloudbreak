@@ -55,6 +55,7 @@ latest_account AS (
         data
     FROM all_versions
     ORDER BY slot DESC
+    -- {owner_tie_break}
     LIMIT 1
 )
 

@@ -50,6 +50,7 @@ latest_account AS (
                     accounts.pubkey = input.pubkey
                     AND accounts.slot <= $2
                 ORDER BY accounts.slot DESC
+                -- {owner_tie_break}
                 LIMIT 1
             )
             UNION ALL
@@ -121,6 +122,7 @@ mint AS (
             lamports
         FROM all_mint_versions
         ORDER BY pubkey ASC, slot DESC
+        -- {owner_tie_break}
     ) AS latest_per_pubkey
     WHERE lamports > 0
 )

@@ -66,8 +66,11 @@ pub fn insert_closed_accounts(
         let start_time = Instant::now();
         let mut inserted = true;
 
-        if accounts_owner_map.is_enabled() {
-            let result = accounts_owner_map.save_closed_accounts(pubkeys, slot).await;
+        if accounts_owner_map.indexer().is_enabled() {
+            let result = accounts_owner_map
+                .indexer()
+                .save_closed_accounts(pubkeys, slot)
+                .await;
             match result {
                 Ok(res) => {
                     tracing::debug!("saved {} closed accounts", res.rows_affected());
