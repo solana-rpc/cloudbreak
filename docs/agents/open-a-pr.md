@@ -26,6 +26,7 @@ Add exactly one:
 |---|---|
 | Changes only CI, docs, tests or tooling | `operator:none` |
 | Changes the API and not the indexer | `operator:restart-api` |
+| Needs an indexer restart, and a database kept by a warm restart stays valid | `operator:restart-indexer` |
 | Needs an indexer restart (a new snapshot and a reindex), a migration, or a new Agave version | `operator:reindex` |
 | Updates dependencies (Dependabot) | `operator:restart-api`, unless the update touches the indexer's data path |
 
@@ -37,7 +38,7 @@ Fill every section of the template. CI (`PR check`) rejects a PR that skips one.
 |---|---|
 | (top, no heading) | One or two sentences for reviewers: what changes and why |
 | Changelog | One line for operators, in the style of [changelog-style.md](changelog-style.md). `skip` only with `operator:none`. |
-| Operator action | `none`, `restart-api` or `reindex`: the same as the label |
+| Operator action | `none`, `restart-api`, `restart-indexer` or `reindex`: the same as the label. Add `warm-safe` after it (`restart-indexer warm-safe`) when you change a migration, the account write SQL or the account row code and a warm restart can still keep the database; otherwise bump `SCHEMA_EPOCH`. |
 | Upgrade notes | Steps for operators. Required for `reindex`, for a breaking change, and when the PR touches `example.*.toml`, `crates/core/src/config.rs` or `crates/migration/`. Otherwise `none`. |
 | Testing | What you ran. For code under `crates/`, the integration-test report. |
 

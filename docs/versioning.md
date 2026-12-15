@@ -41,7 +41,7 @@ A breaking change has `!` in its PR title, for example `feat(api)!: make getVote
 
 Cloudbreak changes fast on purpose. These changes are not breaking, but every release lists them in its changelog, and operators must check them:
 
-- **Reindex.** A change in the indexer can need an indexer restart. An indexer restart means a new snapshot and a full reindex, so it bumps the minor version.
+- **Reindex.** A change in the indexer can need an indexer restart. Without `[warm-restart]`, an indexer restart means a new snapshot and a full reindex. A release that needs a reindex bumps the minor version.
 - **Migrations.** A schema change can edit an existing migration instead of adding one. That only works on a fresh database, so it also means a reindex.
 - **Agave version.** A move to a new Agave version bumps the minor version, changes the Rust toolchain, and usually needs a reindex.
 - **Metrics.** Prometheus metric and label names can change. Dashboards and alerts that use them can break.
@@ -54,7 +54,10 @@ Every PR has one operator label, and every release says what operators must do. 
 |---|---|
 | `operator:none` | Nothing to deploy: CI, docs or tests only |
 | `operator:restart-api` | Only the API changes. Restart it; the indexer keeps running. |
+| `operator:restart-indexer` | The indexer restarts on its database. With `[warm-restart]` it keeps the data; without it, the restart is a reindex. |
 | `operator:reindex` | The indexer must restart, which means a new snapshot and a full reindex |
+
+A warm restart reuses the database only while `SCHEMA_EPOCH` in `crates/migration/src/lib.rs` is unchanged. A PR that changes a migration, the account write SQL or the code that builds account rows must bump `SCHEMA_EPOCH`, or write `warm-safe` after the action in `## Operator action`. The PR check enforces this. A bump sends warm nodes to a reindex, so label such a PR `operator:reindex`.
 
 Anything other than `operator:none` that needs more than a restart has upgrade notes in the changelog: what to do, step by step, with the TOML before and after for config changes.
 

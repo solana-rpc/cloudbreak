@@ -6,7 +6,7 @@
 
 ## Operator action
 
-<!-- Must match the PR label: none | restart-api | reindex -->
+<!-- Must match the PR label: none | restart-api | restart-indexer | reindex. Add "warm-safe" after it when a migration, account write SQL or account row change keeps a warm restart safe without a SCHEMA_EPOCH bump. -->
 
 ## Upgrade notes
 

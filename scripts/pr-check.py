@@ -2,7 +2,7 @@
 """Check a PR's labels and description against the rules in docs/versioning.md and the PR template.
 
 CI passes the PR through environment variables (PR_TITLE, PR_BODY, PR_AUTHOR, PR_LABELS, PR_FILES,
-PR_HEAD_SHA, PR_COMMITS, PR_EVENT_ACTION).
+PR_HEAD_SHA, PR_COMMITS, PR_EVENT_ACTION, PR_MIGRATION_LIB_PATCH).
 Locally: scripts/pr-check.py <PR number>   (reads the PR with gh)
 """
 import fnmatch
@@ -13,11 +13,17 @@ import subprocess
 import sys
 
 SECTIONS = ["Changelog", "Operator action", "Upgrade notes", "Testing"]
-ACTIONS = ["none", "restart-api", "reindex"]
+ACTIONS = ["none", "restart-api", "restart-indexer", "reindex"]
 NEEDS_UPGRADE_NOTES = ["example.*.toml", "crates/core/src/config.rs", "crates/migration/*"]
 BOTS = {"dependabot[bot]", "app/dependabot"}
 TESTS_ACCEPTED = "tests accepted"
 NO_RUNTIME_CHANGE = "no runtime change"
+# Files that change the rows a warm restart keeps: migrations, account write SQL and account row builders.
+WARM_RESTART_SENSITIVE = ["crates/migration/src/*", "crates/core/src/db/*.sql", "crates/index/src/db/*.sql",
+                          "crates/index/src/db_queries.rs", "crates/index/src/modules/save_block.rs",
+                          "crates/snapshot/src/db_queries.rs", "crates/snapshot/src/db/*.sql"]
+MIGRATION_LIB = "crates/migration/src/lib.rs"
+WARM_SAFE = "warm-safe"
 
 
 def load_pr():
@@ -29,11 +35,27 @@ def load_pr():
         pr = json.loads(out)
         return dict(title=pr["title"], body=pr["body"] or "", author=pr["author"]["login"],
                     labels=[label["name"] for label in pr["labels"]], files=[f["path"] for f in pr["files"]],
-                    head_sha=pr["headRefOid"], commits=[c["oid"] for c in pr["commits"]], event_action="")
+                    head_sha=pr["headRefOid"], commits=[c["oid"] for c in pr["commits"]], event_action="",
+                    migration_lib_patch=migration_lib_patch(sys.argv[1]))
     return dict(title=os.environ["PR_TITLE"], body=os.environ.get("PR_BODY", ""),
                 author=os.environ.get("PR_AUTHOR", ""), labels=json.loads(os.environ.get("PR_LABELS", "[]")),
                 files=os.environ.get("PR_FILES", "").split(), head_sha=os.environ.get("PR_HEAD_SHA", ""),
-                commits=os.environ.get("PR_COMMITS", "").split(), event_action=os.environ.get("PR_EVENT_ACTION", ""))
+                commits=os.environ.get("PR_COMMITS", "").split(), event_action=os.environ.get("PR_EVENT_ACTION", ""),
+                migration_lib_patch=os.environ.get("PR_MIGRATION_LIB_PATCH", ""))
+
+
+def migration_lib_patch(number):
+    """The PR's diff of crates/migration/src/lib.rs, or an empty string."""
+    return subprocess.run(
+        ["gh", "api", f"repos/{{owner}}/{{repo}}/pulls/{number}/files", "--paginate",
+         "--jq", f'.[] | select(.filename == "{MIGRATION_LIB}") | .patch'],
+        check=True, capture_output=True, text=True,
+    ).stdout
+
+
+def schema_epoch_bumped(patch):
+    """A changed SCHEMA_EPOCH makes a warm restart reject the kept database."""
+    return re.search(r"^\+\s*pub const SCHEMA_EPOCH\b", patch, flags=re.M) is not None
 
 
 def sections(body):
@@ -107,6 +129,10 @@ def main():
         reasons = (["operator:reindex"] if action == "reindex" else []) + (["a breaking title"] if breaking else []) + touched
         if reasons and found.get("Upgrade notes", "").lower() in ("", "none"):
             errors.append(f"Write '## Upgrade notes' (needed because of: {', '.join(reasons)}).")
+        warm = [f for f in files if any(fnmatch.fnmatch(f, p) for p in WARM_RESTART_SENSITIVE)]
+        if warm and not schema_epoch_bumped(pr["migration_lib_patch"]) and WARM_SAFE not in written[1:]:
+            errors.append(f"Bump SCHEMA_EPOCH in {MIGRATION_LIB}, or add '{WARM_SAFE}' after the action in "
+                          f"'## Operator action' if a warm restart can keep the database (changed: {', '.join(warm)}).")
         if needs_report(files) and NO_RUNTIME_CHANGE not in labels:
             # A new push removes 'tests accepted'; that removal starts no new run, so ignore the label here.
             accepted = TESTS_ACCEPTED in labels and pr["event_action"] != "synchronize"

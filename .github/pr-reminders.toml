@@ -19,7 +19,7 @@ message = "Update the method's docs and attach the integration-test report."
 [[rule]]
 title = "Indexer changed"
 paths = ["crates/index/**"]
-message = "Does this need an indexer restart (a new snapshot and a reindex)? If so, label operator:reindex."
+message = "Does this need an indexer restart? Label operator:restart-indexer if the kept database stays valid, operator:reindex if it needs a new snapshot."
 
 [[rule]]
 title = "Metrics changed"

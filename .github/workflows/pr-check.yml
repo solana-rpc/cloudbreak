@@ -37,5 +37,7 @@ jobs:
         run: |
           PR_FILES="$(gh pr view "$PR_NUMBER" -R "$GITHUB_REPOSITORY" --json files --jq '.files[].path')"
           PR_COMMITS="$(gh pr view "$PR_NUMBER" -R "$GITHUB_REPOSITORY" --json commits --jq '.commits[].oid')"
-          export PR_FILES PR_COMMITS
+          PR_MIGRATION_LIB_PATCH="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files" --paginate \
+            --jq '.[] | select(.filename == "crates/migration/src/lib.rs") | .patch')"
+          export PR_FILES PR_COMMITS PR_MIGRATION_LIB_PATCH
           python3 scripts/pr-check.py

@@ -19,11 +19,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 CHANGELOG = ROOT / "CHANGELOG.md"
 TODO = "TODO release"
-ACTIONS = ["none", "restart-api", "reindex"]
+ACTIONS = ["none", "restart-api", "restart-indexer", "reindex"]
 BOTS = {"dependabot[bot]", "dependabot"}
 CALLOUT = {
     "none": "**Operator action: none.** Nothing to deploy.",
     "restart-api": "**Operator action: restart the API.** Only the API changes. The indexer keeps running.",
+    "restart-indexer": "**Operator action: restart the indexer.** Upgrade the indexer and the API together. "
+    "With `[warm-restart]` the indexer keeps its database; without it, the restart is a reindex.",
     "reindex": "**Operator action: reindex required.** Upgrade the indexer and the API together. "
     "Follow the upgrade notes below before you start the new indexer.",
 }
