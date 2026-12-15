@@ -123,6 +123,10 @@ impl CleanupHandle {
         self.lock().is_quiescent()
     }
 
+    pub fn high_water(&self) -> u64 {
+        self.lock().high_water()
+    }
+
     pub fn publish_lag(&self) {
         let lag = self.lock().lag_slots();
         metrics::CLEANUP_LAG_SLOTS.set(lag as i64);

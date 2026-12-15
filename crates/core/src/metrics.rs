@@ -361,6 +361,15 @@ pub static MINT_CACHE_APPLIED_THROUGH: LazyLock<IntGauge> = LazyLock::new(|| {
     .expect("Failed to create mint cache applied-through gauge")
 });
 
+/// Indexer: confirmed slots ahead of the warm-restart resume point.
+pub static WARM_RESTART_RESUME_LAG_SLOTS: LazyLock<IntGauge> = LazyLock::new(|| {
+    IntGauge::new(
+        "cloudbreak_warm_restart_resume_lag_slots",
+        "Confirmed slots ahead of the warm-restart resume point",
+    )
+    .expect("Failed to create warm-restart resume lag gauge")
+});
+
 pub fn increment_grpc_timeout_errors() {
     GRPC_TIMEOUT_ERRORS.inc();
 }

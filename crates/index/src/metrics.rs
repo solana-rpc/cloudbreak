@@ -14,7 +14,7 @@ pub use cloudbreak_core::metrics::{
     NON_CIRCULATING_CHANGES_TOTAL, NON_CIRCULATING_MEMBERS, SUPPLY_BLOCK_MICROSECONDS,
     SUPPLY_CACHE_ENTRIES, SUPPLY_CACHE_HITS_TOTAL, SUPPLY_CACHE_MISSES_TOTAL,
     SUPPLY_DB_MICROSECONDS, SUPPLY_PROBE_MICROSECONDS, SUPPLY_SWEEP_MICROSECONDS,
-    TokioTaskCounterGuard,
+    TokioTaskCounterGuard, WARM_RESTART_RESUME_LAG_SLOTS,
 };
 use prometheus::{Counter, Histogram, HistogramOpts, HistogramVec, IntGauge, Registry};
 use std::sync::LazyLock;
@@ -336,5 +336,6 @@ pub fn register_collectors() {
         register!(NON_CIRCULATING_BLOCK_MICROSECONDS);
         register!(NON_CIRCULATING_MEMBERS);
         register!(NON_CIRCULATING_CHANGES_TOTAL);
+        register!(WARM_RESTART_RESUME_LAG_SLOTS);
     });
 }

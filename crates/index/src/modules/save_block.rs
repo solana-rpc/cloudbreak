@@ -42,6 +42,7 @@ pub async fn save_block(
         mint_cache,
         token_largest_accounts,
         largest_accounts,
+        warm_restart: _,
     } = indexer_state;
 
     let start_time = Instant::now();

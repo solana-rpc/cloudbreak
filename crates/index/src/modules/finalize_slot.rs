@@ -481,6 +481,15 @@ impl UpdatedAccountsDuringStartup {
             || *snapshot_processing_state == SnapshotProcessingState::Started
     }
 
+    /// `true` once the snapshot load and its one-shot cleanup finished, or on a no-snapshot node.
+    pub fn is_cleaned_up(&self) -> bool {
+        *self
+            .snapshot_processing_state
+            .lock()
+            .expect("Failed to lock snapshot_processing_state")
+            == SnapshotProcessingState::FinishedAndCleanedUp
+    }
+
     /// No-snapshot mode has no startup snapshot to load, so startup is "finished"
     /// as soon as we begin processing blocks: advance the state machine straight to
     /// `FinishedAndCleanedUp` and clear the `Startup` unhealthy reason so the node

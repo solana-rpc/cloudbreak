@@ -14,6 +14,7 @@ use cloudbreak_core::{
         non_circulating::NonCirculatingTracker,
         supply::{self, SupplyTracker},
         token_largest_accounts::TokenLargestAccounts,
+        warm_restart::WarmRestart,
     },
 };
 use sea_orm::{ConnectOptions, DatabaseConnection};
@@ -66,6 +67,8 @@ pub struct IndexerState {
     pub token_largest_accounts: TokenLargestAccounts,
     /// Creates the getLargestAccounts indexes. No-op without `[largest-accounts]`.
     pub largest_accounts: LargestAccounts,
+    /// Keeps the resume point of a warm restart. No-op without `[warm-restart]`.
+    pub warm_restart: WarmRestart,
 }
 
 pub async fn run(config: &str) -> CloudbreakResult<()> {
@@ -133,6 +136,9 @@ pub async fn run(config: &str) -> CloudbreakResult<()> {
     if let Some(largest_accounts) = &config.largest_accounts {
         largest_accounts.check_required_indexer_modules(&config)?;
     }
+    if let Some(warm_restart) = &config.warm_restart {
+        warm_restart.check_required_indexer_modules(&config)?;
+    }
     let token_largest_accounts =
         TokenLargestAccounts::from_indexer_config(config.token_largest_accounts.as_ref());
     let largest_accounts = LargestAccounts::from_indexer_config(config.largest_accounts.as_ref());
@@ -145,6 +151,7 @@ pub async fn run(config: &str) -> CloudbreakResult<()> {
         .create_index(&db, "accounts")
         .await?;
     let mint_cache = MintCache::from_indexer_config(config.mint_cache.as_ref());
+    let warm_restart = WarmRestart::from_config(&db, &config);
 
     // Service health is tracked as a set of reasons (Startup is set until the startup snapshot is
     // processed; GapFill is set while a gap fill is in progress).
@@ -176,6 +183,7 @@ pub async fn run(config: &str) -> CloudbreakResult<()> {
         cleanup.clone(),
         Arc::new(db.clone()),
         updated_accounts_during_startup.clone(),
+        warm_restart.clone(),
         Duration::from_secs(config.database.finalize_slot_queries_timeout),
         config.cleanup_batch_size,
     );
@@ -206,6 +214,7 @@ pub async fn run(config: &str) -> CloudbreakResult<()> {
         mint_cache,
         token_largest_accounts,
         largest_accounts,
+        warm_restart,
     };
 
     // Used for the hash-checker to signal the main loop to stop
@@ -373,6 +382,9 @@ pub async fn process_update(
             let saved =
                 modules::save_block::save_block(block, db, config.clone(), indexer_state.clone())
                     .await;
+            if saved {
+                indexer_state.warm_restart.observe_confirmed(slot);
+            }
 
             if late_gap_slot {
                 indexer_state

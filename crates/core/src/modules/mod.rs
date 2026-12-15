@@ -15,3 +15,4 @@ pub mod rpc_filter_type;
 pub mod service_health;
 pub mod supply;
 pub mod token_largest_accounts;
+pub mod warm_restart;

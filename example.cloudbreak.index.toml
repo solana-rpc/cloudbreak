@@ -110,3 +110,12 @@ include = ["Stake11111111111111111111111111111111111111"]
 # enabled = true
 # Slots between two writes of the changed mints to the mints table.
 # db-write-interval-slots = 1000
+
+# Keeps the database across indexer restarts. Not acted on at startup yet.
+# Requires the [snapshot] section and no [hash-checker].
+# [warm-restart]
+# enabled = false
+# Slots the gRPC replay must reach below the resume point to resume from it.
+# replay-margin-slots = 50
+# Seconds to wait for an incremental snapshot that covers the resume point.
+# incremental-wait-secs = 600

@@ -363,6 +363,16 @@ Seeds `epoch_stakes` from each loaded snapshot and runs the epoch-stakes recompu
 | --------- | ------ | ------- | ----------------------------------------------------- |
 | `enabled` | `bool` | `false` | Enables the `epoch_stakes` seed and the recomputer.   |
 
+#### `[warm-restart]` (optional)
+
+Keeps the database across indexer restarts. Requires the `[snapshot]` section and no `[hash-checker]`. See [Warm Restart](#warm-restart).
+
+| Key                     | Type   | Default | Description                                                              |
+| ----------------------- | ------ | ------- | ------------------------------------------------------------------------ |
+| `enabled`               | `bool` | `false` | Enables the warm restart.                                                |
+| `replay-margin-slots`   | `u64`  | `50`    | Slots the gRPC replay must reach below the resume point to resume from it. |
+| `incremental-wait-secs` | `u64`  | `600`   | Seconds to wait for an incremental snapshot that covers the resume point. |
+
 #### `[snapshot]` (optional)
 
 When this section is present, the indexer downloads and processes snapshots on startup for fast bootstrapping.
@@ -984,6 +994,12 @@ Each request picks its slot once and uses it for its accounts and its mints.
 | Missing                                            | Postgres, with a warning. While live this means a bug or an indexer gap.                    |
 | Cache behind the request slot, or still loading    | Postgres for mutable and missing mints.                                                      |
 
+### Warm Restart
+
+`[warm-restart]` is optional and off by default. The section is not yet acted on at startup: every start is still a cold load. When it is enabled, the indexer keeps a resume point in the unlogged `resume_point` table. The resume point is the newest slot below which cleanup may have deleted account versions; the indexer raises it before each cleanup drain. The supply ring keeps its row at the resume point. With the section off, the indexer writes nothing to `resume_point`.
+
+`cloudbreak-migration warm-check` tells a job script whether the database can be kept. It exits 0 when the resume point exists, its schema epoch matches the binary, no applied migration is missing from the binary, and the migration config is unchanged. Otherwise it exits 1, and the script drops the schema before `cloudbreak-migration up`.
+
 ### OpenTelemetry Tracing
 
 Add a `[tracing]` section to any service config to enable OTLP trace export. When omitted, only standard `tracing-subscriber` logging is used.
@@ -1127,6 +1143,7 @@ All metrics are emitted in the Prometheus text exposition format on each service
 | `cloudbreak_mint_cache_startup_seconds`              | GaugeVec          | `side`        | Indexer: duration of the final `mints` write of the bootstrap. |
 | `cloudbreak_mint_cache_unchanged_writes_total`       | IntCounter        | —             | Mint writes that changed nothing `jsonParsed` reads (supply only). |
 | `cloudbreak_mint_cache_db_write_errors_total`        | IntCounter        | —             | Failed writes to `mints`. The rows are retried with the next write. |
+| `cloudbreak_warm_restart_resume_lag_slots`           | IntGauge          | —             | Confirmed slots ahead of the warm-restart resume point. Only with `[warm-restart]`. |
 
 ### Snapshot (`cloudbreak-snapshot`)
 

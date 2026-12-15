@@ -25,10 +25,14 @@ mod m20260717_000000_create_supply_tables;
 mod m20261008_000000_create_mints_table;
 mod m20261125_000000_lz4_account_data;
 mod m20261204_000000_largest_accounts_indexes;
+mod m20261215_000000_create_resume_point_tables;
 
 pub struct Migrator;
 
 pub const CLOUDBREAK_MIGRATION_CONFIG_ENV: &str = "CLOUDBREAK_MIGRATION_CONFIG";
+
+/// Bump it when a change makes a database kept by a warm restart unsafe to reuse.
+pub const SCHEMA_EPOCH: i32 = 1;
 
 #[async_trait::async_trait]
 impl MigratorTrait for Migrator {
@@ -50,6 +54,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261008_000000_create_mints_table::Migration),
             Box::new(m20261125_000000_lz4_account_data::Migration),
             Box::new(m20261204_000000_largest_accounts_indexes::Migration),
+            Box::new(m20261215_000000_create_resume_point_tables::Migration),
         ]
     }
 }
@@ -68,6 +73,11 @@ pub fn migration_config() -> &'static MigrationConfig {
         MigrationConfig::try_load(&path)
             .unwrap_or_else(|err| panic!("failed to load migration config from {path}: {err}"))
     })
+}
+
+/// The fingerprint of the migration config, which decides the table layout.
+pub fn migration_fingerprint() -> String {
+    cloudbreak_core::modules::warm_restart::fingerprint(&format!("{:?}", migration_config()))
 }
 
 /// Build the block that creates `table_name` with the requested partitioning shape.

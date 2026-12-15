@@ -122,6 +122,7 @@ pub async fn persist_supply_row(
     commit: &SupplyCommit,
     query_timeout: Duration,
 ) {
+    // The prune keeps the row at the warm-restart resume point; LEAST ignores a missing one.
     let statement = Statement::from_sql_and_values(
         DatabaseBackend::Postgres,
         "WITH upsert AS ( \
@@ -131,7 +132,7 @@ pub async fn persist_supply_row(
                 non_circulating_lamports = EXCLUDED.non_circulating_lamports, \
                 updated_at = now() \
          ) \
-         DELETE FROM supply WHERE slot < $4",
+         DELETE FROM supply WHERE slot < LEAST($4, (SELECT resume_slot FROM resume_point WHERE id = 1))",
         [
             Value::from(commit.slot as i64),
             Value::from(Decimal::from(commit.total)),

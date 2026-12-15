@@ -42,6 +42,8 @@ pub struct Taken {
     pub oldest_stamp: u64,
     /// Lowest slot in the drained window. A failed drain returns here.
     pub oldest_slot: u64,
+    /// Highest slot whose keys are in this drain, kept across a failed drain.
+    pub newest_slot: u64,
 }
 
 impl Taken {
@@ -140,6 +142,8 @@ struct Bucket {
     keys: HashMap<CleanupKey, u64>,
     /// The frontier when this slot was queued. Drives the lag gauge, not the drain order.
     stamp: u64,
+    /// Highest slot whose keys are here; above the bucket's own slot after a failed drain.
+    newest_slot: u64,
 }
 
 /// Keys waiting to be cleaned, held per finalized slot.
@@ -185,6 +189,7 @@ impl Pending {
         let bucket = self.slots.entry(slot).or_insert_with(|| Bucket {
             keys: HashMap::new(),
             stamp,
+            newest_slot: slot,
         });
         bucket.stamp = bucket.stamp.min(stamp);
 
@@ -216,12 +221,14 @@ impl Pending {
         let mut merged: HashMap<CleanupKey, u64> = HashMap::new();
         let mut stamp: Option<u64> = None;
         let mut oldest_slot: Option<u64> = None;
+        let mut newest_slot: Option<u64> = None;
 
         for slot in window {
             let Some(bucket) = self.slots.remove(&slot) else {
                 continue;
             };
             oldest_slot.get_or_insert(slot);
+            newest_slot = newest_slot.max(Some(bucket.newest_slot));
             stamp = Some(stamp.map_or(bucket.stamp, |held| held.min(bucket.stamp)));
             for (key, cutoff) in bucket.keys {
                 let entry = merged.entry(key).or_insert(cutoff);
@@ -233,6 +240,7 @@ impl Pending {
         let mut taken = Taken {
             oldest_stamp,
             oldest_slot: oldest_slot.unwrap_or(self.high_water),
+            newest_slot: newest_slot.unwrap_or(self.high_water),
             ..Default::default()
         };
         for (key, cutoff) in merged {
@@ -266,8 +274,10 @@ impl Pending {
                 .or_insert_with(|| Bucket {
                     keys: HashMap::new(),
                     stamp,
+                    newest_slot: taken.oldest_slot,
                 });
             bucket.stamp = bucket.stamp.min(stamp);
+            bucket.newest_slot = bucket.newest_slot.max(taken.newest_slot);
             for (key, cutoff) in taken.routed.into_iter().chain(taken.unrouted) {
                 let entry = bucket.keys.entry(key).or_insert(cutoff);
                 *entry = (*entry).max(cutoff);
@@ -310,6 +320,11 @@ impl Pending {
             (None, None) => None,
         };
         oldest.map_or(0, |stamp| self.high_water.saturating_sub(stamp))
+    }
+
+    /// The newest finalized slot queued so far.
+    pub(crate) fn high_water(&self) -> u64 {
+        self.high_water
     }
 
     pub(crate) fn is_quiescent(&self) -> bool {
@@ -605,6 +620,25 @@ pub(crate) mod tests {
         let retry = pending.take_window();
         assert_eq!(retry.oldest_slot, 100, "the failed window goes first");
         assert_eq!(retry.routed.len(), 1);
+    }
+
+    #[test]
+    fn newest_slot_holds_through_a_reinserted_window() {
+        let mut pending = Pending::new(2, 0);
+        pending.enqueue(100, &[(routed(1, 1), 100)]);
+        pending.enqueue(101, &[(routed(1, 2), 101)]);
+
+        let taken = pending.take_window();
+        assert_eq!(taken.newest_slot, 101);
+        pending.reinsert(taken);
+
+        let retry = pending.take_window();
+        assert_eq!(retry.oldest_slot, 100);
+        assert_eq!(retry.newest_slot, 101, "the retry still covers slot 101");
+        pending.reinsert(retry);
+
+        pending.enqueue(102, &[(routed(1, 3), 102)]);
+        assert_eq!(pending.take_window().newest_slot, 102);
     }
 
     #[test]

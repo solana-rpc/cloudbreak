@@ -18,6 +18,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use cloudbreak_core::modules::warm_restart::WarmRestart;
 use tokio::time::Instant;
 
 use super::CleanupHandle;
@@ -29,6 +30,7 @@ pub fn spawn_cleanup_drainer<E>(
     handle: CleanupHandle,
     executor: Arc<E>,
     startup: UpdatedAccountsDuringStartup,
+    warm_restart: WarmRestart,
     query_timeout: Duration,
     batch_size: usize,
 ) -> tokio::task::JoinHandle<()>
@@ -37,7 +39,15 @@ where
 {
     tokio::spawn(async move {
         let _guard = metrics::TokioTaskCounterGuard::new("finalize_cleanup_drainer");
-        run(handle, executor, startup, query_timeout, batch_size).await;
+        run(
+            handle,
+            executor,
+            startup,
+            warm_restart,
+            query_timeout,
+            batch_size,
+        )
+        .await;
     })
 }
 
@@ -45,10 +55,12 @@ async fn run<E: CleanupExecutor>(
     handle: CleanupHandle,
     executor: Arc<E>,
     startup: UpdatedAccountsDuringStartup,
+    warm_restart: WarmRestart,
     query_timeout: Duration,
     batch_size: usize,
 ) {
     let mut drain_again = false;
+    let mut resume_point_saved = false;
     loop {
         // One wake can stand for many enqueues, so a backlog drains without waiting for more.
         if !drain_again {
@@ -61,6 +73,32 @@ async fn run<E: CleanupExecutor>(
         if taken.is_empty() {
             handle.finish();
             continue;
+        }
+
+        // A drain deletes below its cutoffs, so the resume point must cover the window first.
+        if startup.is_cleaned_up() {
+            // The first save also covers the startup one-shot and the drains that ran before it.
+            let resume_slot = if resume_point_saved {
+                taken.newest_slot
+            } else {
+                taken.newest_slot.max(handle.high_water())
+            };
+            if let Err(error) = warm_restart
+                .save_resume_slot(resume_slot, query_timeout)
+                .await
+            {
+                handle.reinsert(taken);
+                tracing::warn!(
+                    target: "finalize_cleanup",
+                    "saving resume slot {} failed, cleanup waits for the next round: {}",
+                    resume_slot,
+                    error
+                );
+                metrics::increment_db_errors();
+                handle.publish_lag();
+                continue;
+            }
+            resume_point_saved = true;
         }
 
         let keys = taken.len();
@@ -117,6 +155,7 @@ mod tests {
             handle.clone(),
             executor,
             ready_startup(),
+            WarmRestart::default(),
             Duration::from_secs(5),
             500,
         );
@@ -173,6 +212,7 @@ mod tests {
             handle.clone(),
             executor,
             ready_startup(),
+            WarmRestart::default(),
             Duration::from_secs(5),
             500,
         );

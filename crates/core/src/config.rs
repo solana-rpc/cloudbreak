@@ -461,6 +461,55 @@ pub struct IndexConfig {
     /// when this section is present with `enabled = true`. Requires Vote and Stake indexed.
     #[serde(rename = "vote-accounts", default)]
     pub vote_accounts: Option<VoteAccountsConfig>,
+    /// Keeps the database across indexer restarts when present with `enabled = true`.
+    #[serde(rename = "warm-restart", default)]
+    pub warm_restart: Option<WarmRestartConfig>,
+}
+
+/// The `[warm-restart]` section of the indexer. See `modules::warm_restart`.
+#[derive(Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct WarmRestartConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    /// Slots the gRPC replay must reach below the resume point to resume from it.
+    #[serde(
+        rename = "replay-margin-slots",
+        default = "WarmRestartConfig::default_replay_margin_slots"
+    )]
+    pub replay_margin_slots: u64,
+    /// How long to wait for an incremental snapshot that covers the resume point.
+    #[serde(
+        rename = "incremental-wait-secs",
+        default = "WarmRestartConfig::default_incremental_wait_secs"
+    )]
+    pub incremental_wait_secs: u64,
+}
+
+impl WarmRestartConfig {
+    const fn default_replay_margin_slots() -> u64 {
+        50
+    }
+
+    const fn default_incremental_wait_secs() -> u64 {
+        600
+    }
+
+    /// A warm start repairs gaps from snapshots; the hash checker needs a cold load's first block.
+    pub fn check_required_indexer_modules(&self, config: &IndexConfig) -> Result<()> {
+        if !self.enabled {
+            return Ok(());
+        }
+        anyhow::ensure!(
+            config.snapshot.is_some(),
+            "warm-restart requires the [snapshot] section"
+        );
+        anyhow::ensure!(
+            config.hash_checker.is_none(),
+            "warm-restart cannot run with [hash-checker]"
+        );
+        Ok(())
+    }
 }
 
 /// The `[vote-accounts]` section of the indexer, the snapshot processor and the API
@@ -653,6 +702,10 @@ impl IndexConfig {
 
     pub fn vote_accounts_enabled(&self) -> bool {
         self.vote_accounts.as_ref().is_some_and(|vote| vote.enabled)
+    }
+
+    pub fn warm_restart_enabled(&self) -> bool {
+        self.warm_restart.as_ref().is_some_and(|warm| warm.enabled)
     }
 }
 
