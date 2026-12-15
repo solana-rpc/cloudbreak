@@ -19,7 +19,10 @@ use cloudbreak_core::{
 };
 use sea_orm::{ConnectOptions, DatabaseConnection};
 use std::{
-    sync::{Arc, Mutex, atomic::AtomicBool},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 use tokio::sync::mpsc::Receiver;
@@ -195,7 +198,7 @@ pub async fn run(config: &str) -> CloudbreakResult<()> {
         updated_accounts_during_startup.clone(),
         health.clone(),
         prune_slot_tx,
-        cleanup,
+        cleanup.clone(),
     );
 
     let indexer_state = IndexerState {
@@ -218,8 +221,9 @@ pub async fn run(config: &str) -> CloudbreakResult<()> {
         warm_restart,
     };
 
-    // Used for the hash-checker to signal the main loop to stop
+    // Set by the hash-checker or a stop signal to end the gRPC task and the main loop.
     let grpc_cancel = Arc::new(AtomicBool::new(false));
+    modules::shutdown::spawn_signal_listener(grpc_cancel.clone())?;
 
     let hash_checker_state = match (&config.hash_checker, &config.snapshot) {
         (Some(hc_cfg), Some(snap_cfg)) => Some(HashCheckerState::new(
@@ -284,6 +288,7 @@ pub async fn run(config: &str) -> CloudbreakResult<()> {
             db.clone(),
             config.clone(),
             hash_checker_state.clone(),
+            grpc_cancel.clone(),
         ) => {
             tracing::warn!("Main loop finished");
 
@@ -302,8 +307,24 @@ pub async fn run(config: &str) -> CloudbreakResult<()> {
                     }
                 }
             }
+
+            modules::shutdown::stop(
+                &cleanup,
+                &indexer_state.mint_cache,
+                &db,
+                config.database.save_block_queries_timeout,
+            )
+            .await;
+            std::process::exit(0);
         }
-        result = grpc_handle => {
+        result = async {
+            let result = grpc_handle.await;
+            // On a stop the main loop arm ends the process.
+            if grpc_cancel.load(Ordering::SeqCst) {
+                std::future::pending::<()>().await;
+            }
+            result
+        } => {
             match result {
                 Ok(_) => tracing::warn!("GRPC handle finished"),
                 Err(e) => tracing::error!("GRPC handle panicked: {:?}", e.into_panic()),
@@ -323,8 +344,12 @@ async fn main_loop(
     db: DatabaseConnection,
     config: IndexConfig,
     hash_checker_state: Option<HashCheckerState>,
+    cancel: Arc<AtomicBool>,
 ) {
     while let Some(update) = buffer_channel_rx.recv().await {
+        if cancel.load(Ordering::SeqCst) {
+            return;
+        }
         {
             let current_buffer_channel_rx_len = buffer_channel_rx.len();
             *indexer_state

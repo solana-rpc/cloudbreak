@@ -61,6 +61,8 @@ struct Shared {
     pending: Mutex<Pending>,
     /// Wakes the drainer. The finalize worker never blocks on it.
     work_available: Notify,
+    /// Wakes `wait_idle` when a drain ends.
+    drain_ended: Notify,
 }
 
 /// Cheap-clone handle over the pending map, held by the finalize worker and the drainer.
@@ -77,6 +79,7 @@ impl CleanupHandle {
             shared: Arc::new(Shared {
                 pending: Mutex::new(Pending::new(interval_slots.max(1), delay_slots)),
                 work_available: Notify::new(),
+                drain_ended: Notify::new(),
             }),
         }
     }
@@ -104,11 +107,26 @@ impl CleanupHandle {
 
     pub fn finish(&self) {
         self.lock().finish();
+        self.shared.drain_ended.notify_waiters();
     }
 
     /// Returns a failed drain's keys to the queue.
     pub fn reinsert(&self, taken: Taken) {
         self.lock().reinsert(taken);
+        self.shared.drain_ended.notify_waiters();
+    }
+
+    /// Waits until no drain is running.
+    pub async fn wait_idle(&self) {
+        loop {
+            let drain_ended = self.shared.drain_ended.notified();
+            tokio::pin!(drain_ended);
+            drain_ended.as_mut().enable();
+            if !self.lock().is_draining() {
+                return;
+            }
+            drain_ended.await;
+        }
     }
 
     pub fn has_backlog(&self) -> bool {

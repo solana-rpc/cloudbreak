@@ -330,6 +330,10 @@ impl Pending {
     pub(crate) fn is_quiescent(&self) -> bool {
         self.slots.is_empty() && self.in_flight_stamp.is_none()
     }
+
+    pub(crate) fn is_draining(&self) -> bool {
+        self.in_flight_stamp.is_some()
+    }
 }
 
 #[cfg(test)]

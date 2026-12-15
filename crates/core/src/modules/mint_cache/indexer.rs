@@ -122,6 +122,20 @@ fn lock(inner: &Mutex<Inner>) -> MutexGuard<'_, Inner> {
     inner.lock().expect("mint cache indexer mutex poisoned")
 }
 
+/// Waits until no write runs, then marks a write running and returns the locked state.
+async fn claim_write(inner: &Mutex<Inner>) -> MutexGuard<'_, Inner> {
+    loop {
+        {
+            let mut state = lock(inner);
+            if !state.db_write_running {
+                state.db_write_running = true;
+                return state;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
 /// The indexer half of [`super::MintCache`]. Cheap-clone handle; the default is disabled and
 /// every call is a no-op.
 #[derive(Clone, Default)]
@@ -189,16 +203,12 @@ impl MintCacheIndexer {
         let started = Instant::now();
         // A running write must end first: if it failed after `last_db_slot` is set, its rows
         // would be missing from a table the API trusts.
-        while lock(inner).db_write_running {
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
         let (closed_pending, new_last_db_slot) = {
-            let mut state = lock(inner);
+            let mut state = claim_write(inner).await;
             for (pubkey, slot) in state.closed_pending.take().unwrap_or_default() {
                 // Apply pending closed accounts
                 state.apply(pubkey, slot, MintChange::Closed);
             }
-            state.db_write_running = true;
             (state.take_pending_rows(), state.complete_through())
         };
         write(db, &closed_pending, Some(new_last_db_slot), None).await?;
@@ -216,6 +226,22 @@ impl MintCacheIndexer {
             "mint cache: bootstrap written"
         );
         Ok(())
+    }
+
+    /// Waits out a running write, then writes the pending rows and, once bootstrapped, `last_db_slot`.
+    pub async fn flush_and_wait(&self, db: &DatabaseConnection, query_timeout_secs: u64) {
+        let Some(inner) = &self.0 else {
+            return;
+        };
+        let (rows, new_last_db_slot) = {
+            let mut state = claim_write(inner).await;
+            let new_last_db_slot = state
+                .last_db_slot
+                .map(|last_db_slot| last_db_slot.max(state.complete_through()));
+            (state.take_pending_rows(), new_last_db_slot)
+        };
+        let timeout = Some(Duration::from_secs(query_timeout_secs));
+        run_write(inner, db, rows, new_last_db_slot, timeout).await;
     }
 
     /// Applies a confirmed block's mint writes. Every `db-write-interval-slots` slots it starts
@@ -289,8 +315,7 @@ impl MintCacheIndexer {
     }
 }
 
-/// Writes `rows` in the background, then `last_db_slot = new_last_db_slot` when set. On
-/// failure the keys go back to `pending_to_db` and the next trigger retries them.
+/// Writes `rows` in the background, then `last_db_slot = new_last_db_slot` when set.
 fn spawn_write(
     inner: Arc<Mutex<Inner>>,
     db: DatabaseConnection,
@@ -299,30 +324,41 @@ fn spawn_write(
     timeout: Option<Duration>,
 ) {
     tokio::spawn(async move {
-        let started = Instant::now();
-        let result = write(&db, &rows, new_last_db_slot, timeout).await;
-        observe_mint_cache_stage(MintCacheSide::Indexer, "write", started);
-        let mut state = lock(&inner);
-        state.db_write_running = false;
-        match result {
-            Ok(()) => {
-                if new_last_db_slot.is_some() {
-                    state.last_db_slot = new_last_db_slot;
-                }
-            }
-            Err(e) => {
-                tracing::error!(
-                    ?new_last_db_slot,
-                    rows = rows.len(),
-                    "mints write failed, retrying with the next trigger: {e:#}"
-                );
-                MINT_CACHE_DB_WRITE_ERRORS_TOTAL.inc();
-                for row in rows {
-                    state.mark_pending(row.pubkey, row.slot);
-                }
+        run_write(&inner, &db, rows, new_last_db_slot, timeout).await;
+    });
+}
+
+/// Writes `rows` and `new_last_db_slot`; on failure the keys go back to `pending_to_db`.
+async fn run_write(
+    inner: &Mutex<Inner>,
+    db: &DatabaseConnection,
+    rows: Vec<MintRow>,
+    new_last_db_slot: Option<u64>,
+    timeout: Option<Duration>,
+) {
+    let started = Instant::now();
+    let result = write(db, &rows, new_last_db_slot, timeout).await;
+    observe_mint_cache_stage(MintCacheSide::Indexer, "write", started);
+    let mut state = lock(inner);
+    state.db_write_running = false;
+    match result {
+        Ok(()) => {
+            if new_last_db_slot.is_some() {
+                state.last_db_slot = new_last_db_slot;
             }
         }
-    });
+        Err(e) => {
+            tracing::error!(
+                ?new_last_db_slot,
+                rows = rows.len(),
+                "mints write failed, retrying with the next trigger: {e:#}"
+            );
+            MINT_CACHE_DB_WRITE_ERRORS_TOTAL.inc();
+            for row in rows {
+                state.mark_pending(row.pubkey, row.slot);
+            }
+        }
+    }
 }
 
 /// Writes `rows`, then `last_db_slot = new_last_db_slot` when set, which tells the API the

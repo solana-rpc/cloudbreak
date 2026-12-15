@@ -241,6 +241,8 @@ cargo run -p cloudbreak -- --config ./cloudbreak.api.toml api
 cargo run -p cloudbreak -- --config ./cloudbreak.query-tracker.toml query-tracker
 ```
 
+The indexer stops cleanly on SIGTERM or SIGINT: it finishes the current block, waits for the running cleanup drain, writes the pending mint cache rows, runs a Postgres `CHECKPOINT` and exits 0.
+
 **First startup notes:**
 
 - If `[snapshot]` is configured, the indexer will download a full Solana snapshot on first start. This can be **very large** (100+ GB for mainnet) and take significant time. With the default `tracker-config.yml` (which uses the public, rate-limited `https://api.mainnet.solana.com` endpoint), the download can also be throttled, so allow extra time or point `tracker-config.yml` at your own snapshot source — see [Cluster Tracker](#cluster-tracker). For a lighter local setup, either remove the `[snapshot]` section to skip snapshot loading entirely (the indexer will begin from live gRPC data only), or index a small program like `Stake11111111111111111111111111111111111111`.
