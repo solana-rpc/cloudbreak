@@ -90,7 +90,8 @@ pub async fn run_diff(args: &DiffArgs) -> Result<()> {
     std::fs::create_dir_all(&tmp_dir)?;
 
     println!("scanning snapshot, writing per-prefix files...");
-    scan_to_prefix_files(&snapshot_files, &tmp_dir, only_prefix, &config.programs)?;
+    let programs = config.programs.with_omitted_excluded();
+    scan_to_prefix_files(&snapshot_files, &tmp_dir, only_prefix, &programs)?;
 
     println!("comparing against db...");
     let mut total_only_snap = 0u64;
@@ -106,7 +107,7 @@ pub async fn run_diff(args: &DiffArgs) -> Result<()> {
     for prefix in prefix_range {
         let prefix = prefix as u16;
         let snap = load_prefix_deduped(&tmp_dir, prefix)?;
-        let db_map = query_db_prefix(&db, args.target_slot, prefix, &config.programs).await?;
+        let db_map = query_db_prefix(&db, args.target_slot, prefix, &programs).await?;
 
         for (
             pubkey,

@@ -268,6 +268,7 @@ async fn process_downloaded_snapshot(
         let accounts_count = accounts_count.clone();
         let programs_include = programs_include.clone();
         let programs_exclude = programs_exclude.clone();
+        let programs = config.programs.clone();
         let database = database.clone();
 
         let percentage_processed =
@@ -373,7 +374,11 @@ async fn process_downloaded_snapshot(
                             owner,
                             executable: account.executable,
                             rent_epoch: account.rent_epoch,
-                            data: account.data.to_vec(),
+                            data: if programs.omits_data(account.owner.as_ref()) {
+                                vec![]
+                            } else {
+                                account.data.to_vec()
+                            },
                             write_version,
                             txn_signature: None,
                             txn_index: None,

@@ -138,6 +138,9 @@ pub struct AccountSelectorConfig {
     pub include: Vec<PubkeyDef>,
     #[serde(default)]
     pub exclude: Vec<PubkeyDef>,
+    /// Programs whose accounts keep lamports and owner but are stored without data.
+    #[serde(default, rename = "omit-data")]
+    pub omit_data: Vec<PubkeyDef>,
 }
 
 impl AccountSelectorConfig {
@@ -149,6 +152,21 @@ impl AccountSelectorConfig {
         }
     }
 
+    pub fn omits_data(&self, owner: &[u8]) -> bool {
+        self.omit_data.iter().any(|p| p.0.as_ref() == owner)
+    }
+
+    /// The filter readers see: omitted programs count as excluded, as their data is not stored.
+    pub fn with_omitted_excluded(&self) -> Self {
+        let mut programs = self.clone();
+        assert!(
+            programs.include.is_empty() || programs.omit_data.is_empty(),
+            "omit-data needs an empty include"
+        );
+        programs.exclude.append(&mut programs.omit_data);
+        programs
+    }
+
     /// `getVoteAccounts` requires both the Vote and Stake programs to be indexed.
     pub fn supports_vote_accounts(&self) -> bool {
         self.is_program_selected(&VOTE_PROGRAM_ID) && self.is_program_selected(&STAKE_PROGRAM_ID)
@@ -156,7 +174,7 @@ impl AccountSelectorConfig {
 
     /// `simulateTransaction` requires a full unfiltered index
     pub fn supports_simulation(&self) -> bool {
-        self.include.is_empty() && self.exclude.is_empty()
+        self.include.is_empty() && self.exclude.is_empty() && self.omit_data.is_empty()
     }
 
     /// `getTokenLargestAccounts` requires both token programs to be indexed.
@@ -229,11 +247,11 @@ impl EnvironmentInfo {
         Ok(match mode.as_str() {
             "include" => AccountSelectorConfig {
                 include: programs,
-                exclude: Vec::new(),
+                ..Default::default()
             },
             "exclude" => AccountSelectorConfig {
-                include: Vec::new(),
                 exclude: programs,
+                ..Default::default()
             },
             other => anyhow::bail!("Invalid filter mode: {}", other),
         })
