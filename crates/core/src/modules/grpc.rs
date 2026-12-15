@@ -94,6 +94,15 @@ pub async fn replay_first_available(grpc: &GrpcConfig) -> anyhow::Result<Option<
     }
 }
 
+/// The server's confirmed slot.
+pub async fn confirmed_slot(grpc: &GrpcConfig) -> anyhow::Result<u64> {
+    let mut client = connect(grpc).await?;
+    Ok(client
+        .get_slot(Some(CommitmentLevel::Confirmed))
+        .await?
+        .slot)
+}
+
 /// Whether the server refused a `from_slot` replay (statuses sent by the geyser plugin).
 fn is_replay_refused(status: &Status) -> bool {
     match status.code() {

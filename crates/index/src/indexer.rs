@@ -40,8 +40,12 @@ use crate::modules::{
 use crate::modules::{
     hash_checker::{self, HashCheckerState},
     panic_handler,
+    warm_restart::{WarmStart, exit_cold},
 };
 use crate::{metrics, modules, operational_endpoints};
+
+/// How often the main loop checks for a stop while it waits.
+const STOP_POLL: Duration = Duration::from_millis(100);
 
 #[derive(Clone)]
 pub struct IndexerState {
@@ -95,6 +99,21 @@ pub async fn run(config: &str) -> CloudbreakResult<()> {
         .await
         .expect("Failed to connect to database");
 
+    // Service health is tracked as a set of reasons (Startup is set until the startup snapshot is
+    // processed; GapFill is set while a gap fill is in progress).
+    let health = ServiceHealth::new(db.clone());
+    health
+        .publish_initial_state()
+        .await
+        .expect("Failed to mark the service unhealthy at startup");
+
+    if let Some(warm_restart) = &config.warm_restart {
+        warm_restart.check_required_indexer_modules(&config)?;
+    }
+    let warm_restart = WarmRestart::from_config(&db, &config);
+    // Rewinds a kept database for a warm start, or exits for a cold rebuild.
+    let warm_start = WarmStart::choose(&db, &config, &warm_restart).await?;
+
     EnvironmentInfo::upsert_filters(&db, &config.programs)
         .await
         .expect("Failed to upsert indexer filter");
@@ -103,7 +122,11 @@ pub async fn run(config: &str) -> CloudbreakResult<()> {
     let (buffer_channel_tx, buffer_channel_rx) =
         tokio::sync::mpsc::channel(config.grpc.sources_channel_size);
 
-    let snapshot_processing_state = Arc::new(Mutex::new(SnapshotProcessingState::NotStarted));
+    // A warm start continues from a finished snapshot load.
+    let snapshot_processing_state = Arc::new(Mutex::new(match warm_start {
+        Some(_) => SnapshotProcessingState::FinishedAndCleanedUp,
+        None => SnapshotProcessingState::NotStarted,
+    }));
     let finalize_slot_buffer_size = Arc::new(Mutex::new(0));
 
     let query_timeout = Duration::from_secs(config.database.save_block_queries_timeout);
@@ -122,7 +145,8 @@ pub async fn run(config: &str) -> CloudbreakResult<()> {
     // cache, so it needs a full index, the owner map off, owner partitioning off,
     // and the snapshot anchor. `from_config` validates all of it.
     let supply_tracker =
-        supply::persist::from_config(&db, &config, non_circulating.clone(), false).await;
+        supply::persist::from_config(&db, &config, non_circulating.clone(), warm_start.is_some())
+            .await;
 
     // Fills `mints` after the snapshot load, then writes only real mint changes per block.
     if let Some(mint_cache) = &config.mint_cache {
@@ -140,9 +164,6 @@ pub async fn run(config: &str) -> CloudbreakResult<()> {
     if let Some(largest_accounts) = &config.largest_accounts {
         largest_accounts.check_required_indexer_modules(&config)?;
     }
-    if let Some(warm_restart) = &config.warm_restart {
-        warm_restart.check_required_indexer_modules(&config)?;
-    }
     let token_largest_accounts =
         TokenLargestAccounts::from_indexer_config(config.token_largest_accounts.as_ref());
     let largest_accounts = LargestAccounts::from_indexer_config(config.largest_accounts.as_ref());
@@ -156,15 +177,6 @@ pub async fn run(config: &str) -> CloudbreakResult<()> {
         .await?;
     non_circulating.create_stake_index(&db, "accounts").await?;
     let mint_cache = MintCache::from_indexer_config(config.mint_cache.as_ref());
-    let warm_restart = WarmRestart::from_config(&db, &config);
-
-    // Service health is tracked as a set of reasons (Startup is set until the startup snapshot is
-    // processed; GapFill is set while a gap fill is in progress).
-    let health = ServiceHealth::new(db.clone());
-    health
-        .publish_initial_state()
-        .await
-        .expect("Failed to mark the service unhealthy at startup");
 
     let updated_accounts_during_startup =
         UpdatedAccountsDuringStartup::new(snapshot_processing_state.clone(), health.clone());
@@ -219,7 +231,7 @@ pub async fn run(config: &str) -> CloudbreakResult<()> {
         mint_cache,
         token_largest_accounts,
         largest_accounts,
-        warm_restart,
+        warm_restart: warm_restart.clone(),
     };
 
     // Set by the hash-checker or a stop signal to end the gRPC task and the main loop.
@@ -242,6 +254,11 @@ pub async fn run(config: &str) -> CloudbreakResult<()> {
         hc.spawn_orchestrator();
     }
 
+    let resume_from = match warm_start {
+        Some(warm_start) => warm_start.start(&db, &config, &indexer_state).await,
+        None => None,
+    };
+
     let grpc_handle = subscribe_grpc_with_reconnection(
         config.grpc.clone(),
         CommitmentLevel::Confirmed,
@@ -250,7 +267,7 @@ pub async fn run(config: &str) -> CloudbreakResult<()> {
         indexer_state.self_healing_state.last_slot_received.clone(),
         grpc_cancel.clone(),
         Some(db.clone()),
-        None,
+        resume_from,
     );
 
     let self_healing_fill_gaps_handle = indexer_state
@@ -333,6 +350,9 @@ pub async fn run(config: &str) -> CloudbreakResult<()> {
             }
         }
         result = self_healing_fill_gaps_handle => {
+            if warm_restart.is_warm_starting() {
+                exit_cold(&warm_restart, format!("the gap repair failed: {result:?}")).await;
+            }
             result??;
         }
     }
@@ -348,7 +368,14 @@ async fn main_loop(
     hash_checker_state: Option<HashCheckerState>,
     cancel: Arc<AtomicBool>,
 ) {
-    while let Some(update) = buffer_channel_rx.recv().await {
+    loop {
+        let update = tokio::select! {
+            update = buffer_channel_rx.recv() => update,
+            _ = stop_requested(&cancel) => None,
+        };
+        let Some(update) = update else {
+            return;
+        };
         if cancel.load(Ordering::SeqCst) {
             return;
         }
@@ -373,13 +400,28 @@ async fn main_loop(
             }
         }
 
-        process_update(update, &indexer_state, &db, &config).await;
+        // A finalized slot can wait on a paused finalizer; a stop never drops a block write.
+        if matches!(update.update_oneof, Some(UpdateOneof::Block(_))) {
+            process_update(update, &indexer_state, &db, &config).await;
+        } else {
+            tokio::select! {
+                _ = process_update(update, &indexer_state, &db, &config) => {}
+                _ = stop_requested(&cancel) => return,
+            }
+        }
 
         if let Some(hc) = &hash_checker_state
             && hc.should_break()
         {
             return;
         }
+    }
+}
+
+/// Resolves once a stop is requested.
+async fn stop_requested(cancel: &AtomicBool) {
+    while !cancel.load(Ordering::SeqCst) {
+        tokio::time::sleep(STOP_POLL).await;
     }
 }
 

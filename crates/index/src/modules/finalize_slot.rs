@@ -282,6 +282,14 @@ impl SlotFinalizer {
         }
     }
 
+    pub fn is_held_for_warm_start(&self) -> bool {
+        self.inner
+            .lock()
+            .expect("Failed to lock finalizer")
+            .pause_reasons
+            .contains(&PauseReason::WarmStart)
+    }
+
     fn set_pending_metric(&self, len: usize) {
         metrics::FINALIZE_SLOT_HANDLER_QUEUE_SIZE.set(len as i64);
     }

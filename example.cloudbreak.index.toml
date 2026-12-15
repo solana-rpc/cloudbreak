@@ -111,7 +111,7 @@ include = ["Stake11111111111111111111111111111111111111"]
 # Slots between two writes of the changed mints to the mints table.
 # db-write-interval-slots = 1000
 
-# Keeps the database across indexer restarts. Not acted on at startup yet.
+# Keeps the database across indexer restarts; exits 75 when it must be rebuilt.
 # Requires the [snapshot] section and no [hash-checker].
 # [warm-restart]
 # enabled = false

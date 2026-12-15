@@ -15,7 +15,7 @@ pub use persist::{ResumePoint, clear_rolled_back_mints, fingerprint, rewind_mint
 pub use snapshot::{ExportedSnapshot, SEED_READERS, newest_row};
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use sea_orm::{DatabaseConnection, DbErr};
@@ -28,6 +28,10 @@ struct Inner {
     config_fingerprint: String,
     /// The last resume slot this process saved. 0 until the first save.
     resume_slot: AtomicU64,
+    /// The newest live block slot this process saved.
+    confirmed_slot: AtomicU64,
+    /// Set from a warm start's database rewind until the node first turns healthy.
+    warm_starting: AtomicBool,
 }
 
 /// The module's handle. Cheap-clone; the default is disabled and every call is a no-op.
@@ -44,6 +48,8 @@ impl WarmRestart {
             db: db.clone(),
             config_fingerprint: persist::config_fingerprint(config),
             resume_slot: AtomicU64::new(0),
+            confirmed_slot: AtomicU64::new(0),
+            warm_starting: AtomicBool::new(false),
         })))
     }
 
@@ -76,14 +82,36 @@ impl WarmRestart {
         persist::delete_resume_point(&inner.db).await
     }
 
-    /// Publishes how far the confirmed `slot` is ahead of the saved resume point.
+    /// Records a saved live block `slot` and publishes how far it is ahead of the resume point.
     pub fn observe_confirmed(&self, slot: u64) {
         let Some(inner) = &self.0 else {
             return;
         };
+        inner.confirmed_slot.fetch_max(slot, Ordering::Relaxed);
         let resume_slot = inner.resume_slot.load(Ordering::Relaxed);
         if resume_slot > 0 {
             WARM_RESTART_RESUME_LAG_SLOTS.set(slot.saturating_sub(resume_slot) as i64);
         }
+    }
+
+    /// The newest live block slot saved so far, 0 before the first.
+    pub fn confirmed_slot(&self) -> u64 {
+        self.0
+            .as_ref()
+            .map_or(0, |inner| inner.confirmed_slot.load(Ordering::Relaxed))
+    }
+
+    /// Marks whether a warm start is running, during which a failure means a cold rebuild.
+    pub fn set_warm_starting(&self, starting: bool) {
+        let Some(inner) = &self.0 else {
+            return;
+        };
+        inner.warm_starting.store(starting, Ordering::SeqCst);
+    }
+
+    pub fn is_warm_starting(&self) -> bool {
+        self.0
+            .as_ref()
+            .is_some_and(|inner| inner.warm_starting.load(Ordering::SeqCst))
     }
 }

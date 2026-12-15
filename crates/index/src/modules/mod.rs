@@ -14,3 +14,4 @@ pub mod save_block;
 pub mod self_healing;
 pub mod shutdown;
 pub mod snapshot;
+pub mod warm_restart;

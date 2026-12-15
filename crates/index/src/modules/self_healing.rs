@@ -69,6 +69,18 @@ impl SelfHealingState {
         }
     }
 
+    /// Continues the chain from `slot`; an empty `blockhash` turns any later first block into a gap.
+    pub fn resume_at(&self, slot: u64, blockhash: String) {
+        *self
+            .last_slot_received
+            .lock()
+            .expect("Failed to lock last_slot_received") = slot;
+        *self
+            .last_blockhash_received
+            .lock()
+            .expect("Failed to lock last_blockhash_received") = blockhash;
+    }
+
     /// The lowest slot still waiting for repair, if any.
     pub fn lowest_gap(&self) -> Option<u64> {
         self.gaps_list

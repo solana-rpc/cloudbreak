@@ -998,7 +998,24 @@ Each request picks its slot once and uses it for its accounts and its mints.
 
 ### Warm Restart
 
-`[warm-restart]` is optional and off by default. The section is not yet acted on at startup: every start is still a cold load. When it is enabled, the indexer keeps a resume point in the unlogged `resume_point` table. The resume point is the newest slot below which cleanup may have deleted account versions; the indexer raises it before each cleanup drain. The supply ring keeps its row at the resume point. With the section off, the indexer writes nothing to `resume_point`.
+`[warm-restart]` is optional and off by default. When it is enabled, the indexer keeps a resume point in the unlogged `resume_point` table. The resume point is the newest slot below which cleanup may have deleted account versions; the indexer raises it before each cleanup drain. The supply ring keeps its row at the resume point. With the section off, the indexer writes nothing to `resume_point`.
+
+At startup, with the section on and a resume point present, the indexer keeps the database when all of these hold:
+
+- the indexer config that decides the database contents (programs, owner map, snapshot indexes, and the supply, mint cache, vote accounts and largest accounts flags) is unchanged;
+- with `[supply]`, the supply ring still has its row at the resume point;
+- with `[mint-cache]`, the `mints` table was complete once;
+- with `[supply]` or `[mint-cache]`, both account tables have an index led by `pubkey`;
+- the gRPC replay reaches `replay-margin-slots` below the slot after the resume point (replay mode), or the snapshot tracker lists within `incremental-wait-secs` a pair based at or below the resume point that covers the next slot (incremental mode). With `accounts-owner-map-enabled`, replay mode also needs that pair.
+
+It then deletes the rows above the resume point, seeds the owner map, and subscribes from the slot after the resume point (replay mode) or from the tip, which the gap repair fills from the snapshot pair (incremental mode). The supply, non-circulating and mint cache seeds run beside the stream on one exported database snapshot. The node turns healthy when the seeds are done, the first live block is checked, no gap is left, and a block at or above the tip at startup is saved.
+
+Exit code 75 means the database cannot be kept. The indexer exits 75 when any check above fails, when the database is not empty and has no resume point (with `[snapshot]`, whether `[warm-restart]` is on or off), and when a seed or the gap repair fails before the node first turns healthy. It deletes the resume point first. The job script must then drop the schema, run `cloudbreak-migration up` and start the indexer again.
+
+Requirements:
+
+- a clean stop (SIGTERM or SIGINT, then a smart or fast Postgres shutdown). A Postgres crash empties the unlogged tables and the resume point, so the next start is cold;
+- Postgres `max_connections` headroom for 10 more connections, which the seeds open on their own pool.
 
 With `[supply]` also on, the indexer builds `idx_accounts_stake` at start and the cold load builds `idx_snapshot_accounts_stake`: partial indexes on `(pubkey, slot DESC)` over Stake-owned accounts, which a warm start reads the stake accounts from.
 
