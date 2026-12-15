@@ -146,7 +146,11 @@ impl MintResolver {
             return Ok(());
         }
 
-        let sql = include_str!("../db/getMultipleAccounts.sql")
+        let sql = inner
+            .state
+            .accounts_owner_map
+            .api()
+            .account_sql(include_str!("../db/getMultipleAccounts.sql"))
             .replace("$1", &bytea_array_literal(&new_mint_keys))
             .replace("$2", &slot.to_string());
         let sql = db_query::add_trace_traceparent_to_query(&sql);

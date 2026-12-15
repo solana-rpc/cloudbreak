@@ -73,7 +73,7 @@ pub async fn save_block(
     let mut closed_accounts_for_slot = Vec::new();
     // Owners are only captured when the owner map is enabled; empty owners make the
     // finalize cleanup fall back to the no-owner SQL.
-    let capture_owners = accounts_owner_map.is_enabled();
+    let capture_owners = accounts_owner_map.indexer().is_enabled();
 
     metrics::record_new_accounts_in_slot(block.accounts.len(), "block_accounts_total");
 
@@ -135,7 +135,7 @@ pub async fn save_block(
             is_new_owner_included = false;
         }
 
-        if accounts_owner_map.account_to_be_deleted(
+        if accounts_owner_map.indexer().account_to_be_deleted(
             &account.pubkey,
             &account.owner,
             slot,
@@ -150,7 +150,9 @@ pub async fn save_block(
             continue;
         }
 
-        accounts_owner_map.upsert_account(&account.pubkey, &account.owner, slot);
+        accounts_owner_map
+            .indexer()
+            .upsert_account(&account.pubkey, &account.owner, slot);
 
         block_bytes_data += account.data.len();
         current_chunk_bytes += account.data.len();
@@ -195,7 +197,9 @@ pub async fn save_block(
     // Captured before `save_closed_accounts` drains the map entries and changed-owner
     // record for this slot; at finalize time the old owners are unrecoverable.
     let (closed_cleanup_pubkeys, closed_cleanup_owners) = if capture_owners {
-        accounts_owner_map.closed_cleanup_pairs(&closed_accounts_for_slot, slot)
+        accounts_owner_map
+            .indexer()
+            .closed_cleanup_pairs(&closed_accounts_for_slot, slot)
     } else {
         (Vec::new(), Vec::new())
     };

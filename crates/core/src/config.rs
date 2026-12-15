@@ -421,9 +421,9 @@ pub struct IndexConfig {
     pub finalize_slot_buffer_size: usize,
     #[serde(rename = "hash-checker")]
     pub hash_checker: Option<HashCheckerConfig>,
-    #[serde(default)]
-    #[serde(rename = "accounts-owner-map-enabled")]
-    pub accounts_owner_map_enabled: bool,
+    /// The owner map. See `modules::account_owner_map`.
+    #[serde(rename = "accounts-owner-map", default)]
+    pub accounts_owner_map: Option<AccountsOwnerMapConfig>,
     /// getSupply with the hot-accounts cache. Requires the owner map off, owner
     /// partitioning off, a snapshot section, and an empty programs filter.
     #[serde(default)]
@@ -651,6 +651,12 @@ impl IndexConfig {
         self.mint_cache.as_ref().is_some_and(|mints| mints.enabled)
     }
 
+    pub fn accounts_owner_map_enabled(&self) -> bool {
+        self.accounts_owner_map
+            .as_ref()
+            .is_some_and(|owner_map| owner_map.enabled)
+    }
+
     pub fn vote_accounts_enabled(&self) -> bool {
         self.vote_accounts.as_ref().is_some_and(|vote| vote.enabled)
     }
@@ -843,6 +849,10 @@ pub struct ApiConfig {
     pub gpa_cache: Option<GpaCacheConfig>,
     #[serde(rename = "genesis-hash", default = "ApiConfig::default_genesis_hash")]
     pub genesis_hash: String,
+    /// Enable it together with the indexer's `[accounts-owner-map]`. See
+    /// `modules::account_owner_map`.
+    #[serde(rename = "accounts-owner-map", default)]
+    pub accounts_owner_map: Option<AccountsOwnerMapConfig>,
     /// Serves getSupply from the supply ring. Set it together with the indexer's
     /// `[supply]` section.
     #[serde(default)]
@@ -998,6 +1008,14 @@ impl ProcessedAccountsConfig {
         );
         Ok(())
     }
+}
+
+/// The `[accounts-owner-map]` section of the API and the indexer. See `modules::account_owner_map`.
+#[derive(Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct AccountsOwnerMapConfig {
+    #[serde(default)]
+    pub enabled: bool,
 }
 
 /// The `[mint-cache]` section of the API and the indexer. See `modules::mint_cache`.
@@ -1781,6 +1799,12 @@ impl ApiConfig {
         self.mint_cache.as_ref().is_some_and(|mints| mints.enabled)
     }
 
+    pub fn accounts_owner_map_enabled(&self) -> bool {
+        self.accounts_owner_map
+            .as_ref()
+            .is_some_and(|owner_map| owner_map.enabled)
+    }
+
     pub fn largest_accounts_enabled(&self) -> bool {
         self.largest_accounts
             .as_ref()
@@ -2276,6 +2300,30 @@ url = "postgres://localhost/cloudbreak"
                 .vote_accounts_enabled()
         );
         let err = api_config("[vote-accounts]\nenabled = true\ninterval = 1\n")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("unknown field"), "{err}");
+    }
+
+    #[test]
+    fn indexer_owner_map_section_enables_the_map() {
+        let example = include_str!("../../../example.cloudbreak.index.toml");
+        let config: IndexConfig = toml::from_str(example).unwrap();
+        assert!(!config.accounts_owner_map_enabled());
+
+        let config: IndexConfig = toml::from_str(&format!(
+            "{example}\n[accounts-owner-map]\nenabled = true\n"
+        ))
+        .unwrap();
+        assert!(config.accounts_owner_map_enabled());
+    }
+
+    #[test]
+    fn api_owner_map_section_rejects_unknown_fields() {
+        assert!(!api_config("").unwrap().accounts_owner_map_enabled());
+        let config = api_config("[accounts-owner-map]\nenabled = true\n").unwrap();
+        assert!(config.accounts_owner_map_enabled());
+        let err = api_config("[accounts-owner-map]\nenabled = true\nmode = 1\n")
             .unwrap_err()
             .to_string();
         assert!(err.contains("unknown field"), "{err}");

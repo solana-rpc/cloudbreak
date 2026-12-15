@@ -41,10 +41,8 @@ pub async fn from_config(
     let Some(snapshot) = config.snapshot.as_ref() else {
         panic!("[supply] requires the [snapshot] section for the capitalization anchor");
     };
-    if config.accounts_owner_map_enabled {
-        panic!(
-            "[supply] requires accounts-owner-map-enabled = false; the hot cache replaces the owner map"
-        );
+    if config.accounts_owner_map_enabled() {
+        panic!("[supply] requires [accounts-owner-map] off; the hot cache replaces the owner map");
     }
     if !snapshot.pg_indexes.idx_snapshot_accounts_pubkey_slot {
         panic!("[supply] requires snapshot pg-indexes idx-snapshot-accounts-pubkey-slot = true");

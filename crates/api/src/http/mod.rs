@@ -15,6 +15,7 @@ use crate::modules::vote_accounts_cache::SharedStakesSnapshot;
 use crate::query_tracker_client::QueryTrackerClient;
 use crate::slot_syncronizer::SlotSyncronizerData;
 use agave_feature_set::FeatureSet;
+use cloudbreak_core::modules::account_owner_map::AccountOwnerMap;
 use cloudbreak_core::modules::largest_accounts::LargestAccounts;
 use cloudbreak_core::modules::mint_cache::MintCache;
 use cloudbreak_core::modules::processed::ProcessedAccounts;
@@ -134,6 +135,8 @@ pub struct CloudbreakRpcState {
     pub mint_cache: MintCache,
     /// The `[big-mint-scans]` handle. The disabled handle lets every scan run at once.
     pub big_mint_scans: BigMintScans,
+    /// The `[accounts-owner-map]` handle. The disabled handle leaves the account SQL unchanged.
+    pub accounts_owner_map: AccountOwnerMap,
 }
 
 impl CloudbreakRpcState {
@@ -162,6 +165,7 @@ impl CloudbreakRpcState {
         processed: ProcessedAccounts,
         mint_cache: MintCache,
         big_mint_scans: BigMintScans,
+        accounts_owner_map: AccountOwnerMap,
     ) -> Self {
         Self {
             database,
@@ -188,6 +192,7 @@ impl CloudbreakRpcState {
             processed,
             mint_cache,
             big_mint_scans,
+            accounts_owner_map,
         }
     }
 

@@ -363,7 +363,11 @@ async fn process_downloaded_snapshot(
 
                     // Add non closed accounts to the accounts owner map (if enabled)
                     if account.lamports > 0 {
-                        accounts_owner_map.upsert_account(&pubkey, &owner, account_file_slot);
+                        accounts_owner_map.indexer().upsert_account(
+                            &pubkey,
+                            &owner,
+                            account_file_slot,
+                        );
                     }
 
                     let account_update = SubscribeUpdateAccount {

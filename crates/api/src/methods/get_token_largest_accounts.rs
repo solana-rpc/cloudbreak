@@ -44,11 +44,14 @@ pub async fn get_token_largest_accounts(
         .latest_slot_and_block_time_on(commitment, &mut conn)
         .await?;
 
-    let template = include_str!("../db/getAccountInfo.sql");
+    let template = state
+        .accounts_owner_map
+        .api()
+        .account_sql(include_str!("../db/getAccountInfo.sql"));
     let traceparent = db_query::traceparent_comment();
     let mint_sql = match &traceparent {
         Some(comment) => format!("{comment} {template}"),
-        None => template.to_string(),
+        None => template.into_owned(),
     };
 
     tracing::debug!(target: "get_token_mint_sql", "## sql: {}", mint_sql);

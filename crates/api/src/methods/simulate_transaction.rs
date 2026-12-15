@@ -1027,7 +1027,10 @@ async fn fetch_accounts(
         return Ok(HashMap::new());
     }
 
-    let template = include_str!("../db/getMultipleAccounts.sql");
+    let template = state
+        .accounts_owner_map
+        .api()
+        .account_sql(include_str!("../db/getMultipleAccounts.sql"));
 
     let mut array_literal = String::with_capacity(keys.len() * 95 + 8);
     array_literal.push_str("ARRAY[");

@@ -40,6 +40,7 @@ latest_account AS (
         lamports
     FROM all_versions
     ORDER BY slot DESC
+    -- {owner_tie_break}
     LIMIT 1
 )
 

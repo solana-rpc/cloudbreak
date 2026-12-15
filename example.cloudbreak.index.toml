@@ -1,6 +1,5 @@
 # The buffer size for queuing finalize slot events
 finalize-slot-buffer-size = 1000
-accounts-owner-map-enabled = false
 # Finalized slots between cleanup drains. 1 drains every slot. Higher values coalesce repeat
 # touches into one delete and retain more account versions for reads to scan past.
 cleanup-interval-slots = 1
@@ -11,9 +10,15 @@ cleanup-delay-slots = 1
 # Keys per cleanup statement. Caps how long one DELETE holds its row locks.
 cleanup-batch-size = 500
 
+# The in-memory owner map. At an owner change it masks the account under the old owner, and
+# it routes the cleanup to one owner partition. Meant for owner-partitioned tables. Enable the
+# API's [accounts-owner-map] section with it.
+# [accounts-owner-map]
+# enabled = false
+
 # Maintains the running total-supply figure served by getSupply from a bounded
-# hot-accounts cache. Requires an empty [programs] filter,
-# accounts-owner-map-enabled = false, owner partitioning off, and [snapshot].
+# hot-accounts cache. Requires an empty [programs] filter, the owner map off,
+# owner partitioning off, and [snapshot].
 # Runs on a dedicated supply-only instance. Set it together with the API
 # [supply] section.
 # [supply]

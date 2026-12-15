@@ -62,6 +62,7 @@ latest_account AS (
         token_mint
     FROM all_versions
     ORDER BY slot DESC
+    -- {owner_tie_break}
     LIMIT 1
 ),
 
@@ -113,6 +114,7 @@ mint AS (
             lamports
         FROM all_mint_versions
         ORDER BY pubkey ASC, slot DESC
+        -- {owner_tie_break}
     ) AS latest_per_pubkey
     WHERE lamports > 0
 )

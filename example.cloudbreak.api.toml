@@ -84,6 +84,11 @@ span-filter = [
 #    with per-item JSON-RPC errors.)
 # unhealthy-response = "json-rpc-error"
 
+# Enable it together with the indexer's [accounts-owner-map]. Reads by pubkey then
+# pick the live row over the zero-lamport row the owner map writes under the old owner.
+# [accounts-owner-map]
+# enabled = false
+
 # Serves getSupply from the supply ring the indexer maintains. Set it together
 # with the indexer's [supply] section; a disabled node answers getSupply with
 # method-not-found.

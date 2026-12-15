@@ -423,7 +423,7 @@ async fn finalize_slot(
     updated_accounts_during_startup.cleanup_stored_accounts_once(&db, slot, config);
 
     let derived =
-        cleanup::keys_for_slot(&updated_accounts, slot, config.accounts_owner_map_enabled);
+        cleanup::keys_for_slot(&updated_accounts, slot, config.accounts_owner_map_enabled());
 
     // During startup `snapshot_accounts` is still loading and the owner map is still seeding, so
     // a close the map has not learned yet can still have rows there. Cache every closed pubkey,

@@ -331,13 +331,21 @@ If you want to run a tracker outside Compose, point `endpoint` at it.
 | Key                          | Type    | Default | Description                                                                                                           |
 | ---------------------------- | ------- | ------- | --------------------------------------------------------------------------------------------------------------------- |
 | `finalize-slot-buffer-size`  | `usize` | `1000`  | Buffer size for queuing finalize-slot events.                                                                         |
-| `accounts-owner-map-enabled` | `bool`  | `false` | Enables in-memory account-to-owner map for closed-account handling and owner-change tracking. Increases memory usage. |
 | `cleanup-interval-slots`     | `u64`   | `1`     | Finalized slots between cleanup drains. `1` drains every slot. Higher values coalesce repeat touches of an account into one delete, at the cost of extra account versions every latest-version read scans past. |
 | `cleanup-delay-slots`        | `u64`   | `1`     | Newest finalized slots that no cleanup drain takes. With interval `N` and delay `D`, a drain waits for `N + D` queued slots and deletes the oldest `N`. See [Slot bound and cleanup window](#slot-bound-and-cleanup-window). |
 
+#### `[accounts-owner-map]` (optional)
+
+Keeps each account's owner in memory. The section carries only `enabled` (default `false`). Enable the API's `[accounts-owner-map]` with it. See [Account Owner Map](#account-owner-map).
+
+```toml
+[accounts-owner-map]
+enabled = true
+```
+
 #### `[supply]` (optional)
 
-Maintains the running total-supply figure served by `getSupply` from the non-circulating stake map and a bounded hot-accounts cache. Requires an empty `[programs]` filter, `accounts-owner-map-enabled = false`, owner partitioning off, and the `[snapshot]` section. `from_config` validates all of it against the config and the database catalog and panics on any unmet requirement. Run on a dedicated supply-only instance. See [Supply](#supply-getsupply).
+Maintains the running total-supply figure served by `getSupply` from the non-circulating stake map and a bounded hot-accounts cache. Requires an empty `[programs]` filter, `[accounts-owner-map]` off, owner partitioning off, and the `[snapshot]` section. `from_config` validates all of it against the config and the database catalog and panics on any unmet requirement. Run on a dedicated supply-only instance. See [Supply](#supply-getsupply).
 
 | Key                   | Type    | Default     | Description                                                                                     |
 | --------------------- | ------- | ----------- | ----------------------------------------------------------------------------------------------- |
@@ -647,6 +655,15 @@ Example:
 unhealthy-response = "http-unavailable"
 ```
 
+#### `[accounts-owner-map]` (optional)
+
+Enable it together with the indexer's `[accounts-owner-map]`. The section carries only `enabled` (default `false`). See [Account Owner Map](#account-owner-map).
+
+```toml
+[accounts-owner-map]
+enabled = true
+```
+
 #### `[vote-accounts]` (optional)
 
 Serves `getVoteAccounts` from `epoch_stakes`. The section carries only `enabled` (default `false`). Set it together with the indexer's `[vote-accounts]` section. A node with the section absent or disabled, or whose indexer does not index both the Vote and Stake programs, answers `getVoteAccounts` with method-not-found and does not poll `epoch_stakes`. See [Vote Accounts](#vote-accounts-getvoteaccounts).
@@ -863,7 +880,7 @@ Cloudbreak accepts legacy, v0, and v1 transactions. A v1 transaction can be larg
 
 ### Supply (`getSupply`)
 
-`getSupply` is optional. It needs a **full, unfiltered index** (empty `[programs]` include and exclude lists), `accounts-owner-map-enabled = false`, owner partitioning off (single `accounts` and `snapshot_accounts` tables), and the `[snapshot]` section. Enable the `[supply]` section on the indexer and the `[supply]` section on the API. The two must be set consistently; a node with the API section absent or disabled answers `getSupply` with method-not-found. Run it on a dedicated supply-only instance: de-partitioning removes the owner pruning that `getProgramAccounts` relies on.
+`getSupply` is optional. It needs a **full, unfiltered index** (empty `[programs]` include and exclude lists), `[accounts-owner-map]` off, owner partitioning off (single `accounts` and `snapshot_accounts` tables), and the `[snapshot]` section. Enable the `[supply]` section on the indexer and the `[supply]` section on the API. The two must be set consistently; a node with the API section absent or disabled answers `getSupply` with method-not-found. Run it on a dedicated supply-only instance: de-partitioning removes the owner pruning that `getProgramAccounts` relies on.
 
 The indexer seeds the total supply from the snapshot bank's `capitalization` on every (re)start. The previous balance for a block's delta comes from two in-memory sources, and each pubkey belongs to exactly one of them. Stake accounts belong to the non-circulating stake map, which holds every stake account and reports the summed stake delta per block, so the once-per-epoch reward burst is all memory reads. Every other account belongs to a bounded hot-accounts cache keyed by pubkey, holding the last lamports and the slot of the last write: a cache hit subtracts the stored lamports from the new balance in memory, and a miss falls to one batched by-pubkey read against the de-partitioned tables, with no owner routing, which a live block runs alongside its own row inserts. The cache is bounded: entries are capped (`hot-accounts`, default 1,000,000) and swept by a slot-window off the block path. The cache is about 136 MB and the stake map about 153 MB (both estimated from the record sizes), against the ~185 GiB of the owner-map delta. While the snapshot is still ingesting, accounts touched by live blocks are recorded in a separate unbounded touched-account set; once the snapshot pass completes, those touches are reconciled against the startup-slot balances read back by pubkey from `snapshot_accounts` and the tracker goes live. One `supply` row carrying the total and the running non-circulating lamports is persisted per confirmed block (pruned to the last 128 slots).
 
@@ -892,9 +909,11 @@ When the `[snapshot]` section (with `[snapshot.tracker_endpoint]`) is present in
 
 ### Account Owner Map
 
-Set `accounts-owner-map-enabled = true` in the indexer config to maintain an in-memory map of account pubkey to owner + slot. This is used for tracking owner changes and closed-account handling. It increases memory usage but improves correctness for owner-change scenarios.
+Enable the `[accounts-owner-map]` section in the indexer config to maintain an in-memory map of account pubkey to owner + slot. This is used for tracking owner changes and closed-account handling. It increases memory usage but improves correctness for owner-change scenarios.
 
 The map also speeds up the finalize-slot cleanup. The `accounts` and `snapshot_accounts` tables are hash-partitioned by owner, so a cleanup DELETE that only knows the pubkey has to probe all 64 partitions. When the map is enabled, the indexer captures each account's owner at save time and the cleanup carries (pubkey, owner) pairs, letting Postgres prune each delete to a single partition. For an account whose owner changed, the old-owner pair recorded at the change routes the deletion of its old rows and closed-account mask to the old owner's partition. When the map is disabled the cleanup runs the no-owner SQL, with no owner routing.
+
+The map is meant for owner-partitioned tables, where it routes the cleanup to one partition. When an account changes owner, the map writes a zero-lamport row under the old owner at the slot of the new row, so `getProgramAccounts` of the old owner stops listing the account. Until the cleanup removes it, that row ties with the live row in by-pubkey reads. Enable the API's `[accounts-owner-map]` section with the map. The by-pubkey reads (`getAccountInfo`, `getMultipleAccounts`, `getBalance`, `getTokenAccountBalance`, `getTokenSupply`, `getTokenLargestAccounts`, `simulateTransaction` and the mint lookups) then break that slot tie by lamports, so the live row wins. With the section absent or disabled, those queries do not change.
 
 ### Slot Synchronizer
 
@@ -1013,7 +1032,7 @@ Each service exposes HTTP endpoints on its metrics port (or server port for the 
 | `/debug/modules/supply`       | GET    | Inspects the live supply tracker: status, total, slot, startup slot, gap-close count, and the hot-accounts cache counters (hot, pinned, capacity, cap, last sweep slot). Supports `?detail=full&pubkey=<base58>` for one cache entry. Returns `{"enabled": false}` when `[supply]` is not configured. See the rustdoc on `handle` in `crates/index/src/operational_endpoints/supply.rs`.                                                                                                                                                              |
 | `/debug/modules/mint_cache`   | GET    | Inspects the indexer half of the mint cache: `last_db_slot` (`null` until the bootstrap wrote `mints`), `last_slot`, entry counts, closes waiting for their mint (`closed_pending`, `null` after the bootstrap), keys waiting for the next write (`pending_to_db`), whether a write runs, and the last block's changes by kind. The bootstrap write time is the `cloudbreak_mint_cache_startup_seconds{side="indexer"}` metric. `?pubkey=<base58>` adds one mint's map, slot, closed state and decimals. Returns `{"enabled": false}` without `[mint-cache]`. See the rustdoc on `handle` in `crates/index/src/operational_endpoints/mint_cache.rs`. |
 | `/debug/modules/non_circulating` | GET | Inspects the live non-circulating tracker: status, slot, clock, member count, running non-circulating lamports, stake map size, the sizes and heads of the two lockup-expiry sets (`?limit=` heads each, default 10). Supports `?detail=full&pubkey=<base58>` for one stake map entry. Returns `{"enabled": false}` when `[supply]` is not configured. See the rustdoc on `handle` in `crates/index/src/operational_endpoints/non_circulating.rs`.                                                                                        |
-| `/debug/accounts_owner_map`   | GET    | Returns debug info about the in-memory account-to-owner map. Only populated when `accounts-owner-map-enabled = true` in the indexer config.                                                                                            |
+| `/debug/accounts_owner_map`   | GET    | Returns debug info about the in-memory account-to-owner map. Only populated when `[accounts-owner-map]` is enabled in the indexer config.                                                                                            |
 
 ### Query Tracker (default `:4001`)
 
@@ -1335,7 +1354,7 @@ If you change the `[programs]` filter in the indexer config, the `environment_in
 
 ### High memory usage with account owner map
 
-When `accounts-owner-map-enabled = true`, the indexer maintains an in-memory map of every tracked account's pubkey to its owner and slot. For large program sets, this can consume significant memory. If memory is a concern and you don't need owner-change tracking, set `accounts-owner-map-enabled = false`.
+When `[accounts-owner-map]` is enabled, the indexer maintains an in-memory map of every tracked account's pubkey to its owner and slot. For large program sets, this can consume significant memory. If memory is a concern and you don't need owner-change tracking, disable the section.
 
 ### Indexer logs `No incremental snapshot available` / `Snapshot is not available for gap filling yet`
 

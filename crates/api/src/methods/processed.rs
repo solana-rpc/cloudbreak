@@ -379,10 +379,11 @@ async fn fetch_accounts(
     slot: u64,
     what: &str,
 ) -> Result<Vec<PgRow>, RpcError> {
+    let template = state.accounts_owner_map.api().account_sql(sql_template);
     let traceparent = db_query::traceparent_comment();
     let sql = match &traceparent {
-        Some(comment) => format!("{comment} {sql_template}"),
-        None => sql_template.to_string(),
+        Some(comment) => format!("{comment} {template}"),
+        None => template.into_owned(),
     };
 
     tracing::debug!(target: "account_sql", "## {what} sql: {}", sql);
@@ -441,6 +442,10 @@ fn pubkey_column(row: &PgRow, column: &str) -> Result<Pubkey, RpcError> {
 mod tests {
     use super::*;
     use crate::slot_syncronizer::SlotData;
+    use cloudbreak_core::AccountsOwnerMapConfig;
+    use cloudbreak_core::modules::account_owner_map::{
+        AccountOwnerMapApi, OWNER_TIE_BREAK_PLACEHOLDER,
+    };
     use cloudbreak_core::utils::token::LEGACY_TOKEN_PROGRAM_ID;
 
     fn slots(confirmed: u64, finalized: u64, healthy: bool) -> SlotSyncronizerData {
@@ -534,5 +539,24 @@ mod tests {
 
         let other = Account::from_live(&live(Pubkey::new_unique(), 1, data));
         assert_eq!(other.token_mint(), None);
+    }
+
+    #[test]
+    fn by_pubkey_account_queries_take_the_owner_tie_break() {
+        let handle =
+            AccountOwnerMapApi::from_config(Some(&AccountsOwnerMapConfig { enabled: true }));
+        for template in [
+            include_str!("../db/getAccountInfo.sql"),
+            include_str!("../db/getBalance.sql"),
+            include_str!("../db/getAccountInfoWithMintData.sql"),
+            include_str!("../db/getMultipleAccounts.sql"),
+            include_str!("../db/getMultipleAccountsWithMintData.sql"),
+        ] {
+            let placeholders = template.matches(OWNER_TIE_BREAK_PLACEHOLDER).count();
+            let sql = handle.account_sql(template);
+            assert!(placeholders > 0);
+            assert!(!sql.contains(OWNER_TIE_BREAK_PLACEHOLDER));
+            assert_eq!(sql.matches(", lamports DESC").count(), placeholders);
+        }
     }
 }
