@@ -180,6 +180,9 @@ impl SelfHealingState {
             }
         }
 
+        // After the gap check, so a gap hands the paused finalizer to the gap fill.
+        self.finalizer.end_warm_start();
+
         *self
             .last_slot_received
             .lock()

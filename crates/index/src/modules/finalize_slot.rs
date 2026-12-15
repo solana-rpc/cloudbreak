@@ -53,12 +53,15 @@ pub struct FinalizerInner {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum PauseReason {
     GapFill,
+    /// Held from a warm start until the first live block is checked.
+    WarmStart,
 }
 
 impl PauseReason {
     pub fn as_str(&self) -> &'static str {
         match self {
             PauseReason::GapFill => "gap_fill",
+            PauseReason::WarmStart => "warm_start",
         }
     }
 }
@@ -253,6 +256,30 @@ impl SlotFinalizer {
         }
 
         self.health.remove_reason(HealthReason::GapFill).await;
+    }
+
+    /// Holds finalization until the first live block after a warm start.
+    pub fn hold_for_warm_start(&self) {
+        self.inner
+            .lock()
+            .expect("Failed to lock finalizer")
+            .pause_reasons
+            .insert(PauseReason::WarmStart);
+    }
+
+    /// Lifts the warm-start hold; a no-op once it is gone.
+    pub fn end_warm_start(&self) {
+        let was_held = self
+            .inner
+            .lock()
+            .expect("Failed to lock finalizer")
+            .pause_reasons
+            .remove(&PauseReason::WarmStart);
+
+        if was_held {
+            tracing::info!(target: "finalizer", "Warm start hold lifted");
+            self.work_available.notify_one();
+        }
     }
 
     fn set_pending_metric(&self, len: usize) {

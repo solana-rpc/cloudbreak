@@ -47,6 +47,7 @@ pub fn spawn(
         last_slot_received.clone(),
         Arc::new(AtomicBool::new(false)),
         None,
+        None,
     ));
 
     Some(tokio::spawn(async move {

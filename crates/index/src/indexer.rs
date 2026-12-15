@@ -249,6 +249,7 @@ pub async fn run(config: &str) -> CloudbreakResult<()> {
         indexer_state.self_healing_state.last_slot_received.clone(),
         grpc_cancel.clone(),
         Some(db.clone()),
+        None,
     );
 
     let self_healing_fill_gaps_handle = indexer_state
