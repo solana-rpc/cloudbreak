@@ -877,6 +877,12 @@ impl GpaCache {
         Some(removed)
     }
 
+    /// Removes every cached query and returns them, so the caller can free them after the write lock.
+    pub fn take_queries(&mut self) -> Vec<CachedQuery> {
+        let queries: Vec<NormalizedQuery> = self.queries.keys().cloned().collect();
+        queries.iter().filter_map(|q| self.take_query(q)).collect()
+    }
+
     /// Inserts or replaces a query with the size, pinned and per-slot accounting. Returns the
     /// replaced entry, so the caller can free it after the write lock.
     pub fn replace_query(

@@ -496,7 +496,7 @@ Known difference: a token-program `getProgramAccounts` with `memcmp(76, delegate
 
 #### `[gpa-cache]` (optional)
 
-Optional in-memory cache for `getProgramAccounts` responses. Omitting this section disables the module entirely.
+Optional in-memory cache for `getProgramAccounts` responses. When the node turns healthy again, the slot syncronizer drops every cached query. Omitting this section disables the module entirely.
 
 | Key                      | Type     | Default      | Description                                                                                                                                                                                                                                                              |
 | ------------------------ | -------- | ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -537,7 +537,7 @@ Connects the API to the query tracker service for reporting GPA query patterns.
 
 #### `[slot-syncronizer]` (optional)
 
-Keeps the confirmed and finalized slots and the service health in memory. The indexer's `slots_notify` trigger sends every real change of a `slots` row on the Postgres channel `cloudbreak_slots`, and the API applies it as it arrives. A lost listener connection, a bad payload, or 60 s without a notification panics. Until the first notifications arrive after a start, the slots are 0 and the node reads as unhealthy. Enabled by default; omit this section or set `enabled = false` to disable.
+Keeps the confirmed and finalized slots and the service health in memory. The indexer's `slots_notify` trigger sends every real change of a `slots` row on the Postgres channel `cloudbreak_slots`, and the API applies it as it arrives. A lost listener connection, a listener error, or 60 s without a notification marks the node unhealthy, and the API listens again on a new connection after 1 s; the next notification restores the slots and the health. A bad payload panics. Until the first notifications arrive after a start, the slots are 0 and the node reads as unhealthy. Enabled by default; omit this section or set `enabled = false` to disable.
 
 | Key       | Type   | Default | Description                          |
 | --------- | ------ | ------- | ------------------------------------ |
@@ -931,7 +931,7 @@ With `grpc-feed-enabled = true`, the API keeps the cached gPA queries of each pr
 - An update re-encodes the changed accounts, adds the accounts that now match the filters and removes the accounts that no longer match, were closed or moved. The query then holds the published slot.
 - A gPA for a fed query at that slot is answered from memory. Postgres is not touched.
 - The first request for a query shape still goes to Postgres, and the cache stores it as usual. The next slot catches it up from the last 512 confirmed blocks. `min-bytes-per-query` still decides what is cached.
-- A missing block in the feed resets it: the fed queries go back to Postgres until a refresh. When the indexer reports healthy again after a gap, the fed queries are dropped.
+- A missing block in the feed resets it: the fed queries go back to Postgres until a refresh. When the indexer reports healthy again after a gap, every cached query, fed or not, is dropped.
 
 Metrics: `cloudbreak_gpa_cache_feed_update_duration_us` (per published slot, the time the slot waits for the update), `cloudbreak_gpa_cache_feed_requests_total{result}`, `cloudbreak_gpa_cache_feed_query_updates_total`, `cloudbreak_gpa_cache_feed_resets_total` and `cloudbreak_gpa_cache_feed_blocks`. `/debug/modules/gpa_cache` shows `fed` and `commitment` per query, and the feed cursors under `feed`.
 

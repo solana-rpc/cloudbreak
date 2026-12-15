@@ -5,9 +5,11 @@
 
 //! Keeps the confirmed and finalized slots and the service health in memory. The `slots_notify`
 //! trigger sends every real change of a `slots` row on [`SLOTS_CHANNEL`]; this thread applies it.
-//! A lost connection, a bad payload or [`IDLE_TIMEOUT`] without a notification panics.
+//! A lost connection, a listener error or [`IDLE_TIMEOUT`] without a notification marks the node
+//! unhealthy until the next notification on a new connection. A bad payload panics.
 //! With `[processed-accounts]` enabled it also publishes the processed [`Anchor`]. With
 //! `[mint-cache]` or the gPA cache gRPC feed it applies their changes before publishing the slot.
+//! With `[gpa-cache]` it drops the cached queries when the node turns healthy again.
 
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -22,6 +24,7 @@ use solana_commitment_config::CommitmentLevel;
 use tokio::sync::{oneshot, watch};
 
 use crate::metrics;
+use crate::modules::cache::GpaCache;
 use crate::modules::cache::feed::GpaFeed;
 
 /// The channel the `slots_notify` trigger sends on.
@@ -31,6 +34,8 @@ const COMMITMENT_CONFIRMED: i32 = 1;
 const COMMITMENT_FINALIZED: i32 = 2;
 /// Slots move every ~200 ms, so this much silence means the listener or the indexer is stuck.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+/// The wait before listening again after the listener failed.
+const RECONNECT_DELAY: Duration = Duration::from_secs(1);
 
 /// Data structure to store the confirmed and finalized slots from the slot data
 ///  syncronizer background task
@@ -95,6 +100,7 @@ pub fn start_slot_syncronizer(
     anchor_tx: watch::Sender<Option<Anchor>>,
     mint_cache: MintCache,
     gpa_feed: GpaFeed,
+    gpa_cache: Option<Arc<RwLock<GpaCache>>>,
 ) -> Option<(oneshot::Receiver<()>, Arc<RwLock<SlotSyncronizerData>>)> {
     if !config.slot_syncronizer.enabled {
         return None;
@@ -116,7 +122,7 @@ pub fn start_slot_syncronizer(
                     .enable_all()
                     .build()
                     .expect("slot syncronizer: failed to build its runtime")
-                    .block_on(run(&url, data, anchor_tx, mint_cache, gpa_feed));
+                    .block_on(run(&url, data, anchor_tx, mint_cache, gpa_feed, gpa_cache));
             }
         })
         .expect("slot syncronizer: failed to spawn its thread");
@@ -124,52 +130,124 @@ pub fn start_slot_syncronizer(
     Some((alive_rx, data))
 }
 
-/// Listens on [`SLOTS_CHANNEL`] and applies each notification. Until the first one arrives the
-/// slots are 0 and the node reads as unhealthy.
+/// Applies each notification. A listener failure marks the node unhealthy, then it listens again.
 async fn run(
     url: &str,
     data: Arc<RwLock<SlotSyncronizerData>>,
     anchor_tx: Option<watch::Sender<Option<Anchor>>>,
     mint_cache: MintCache,
     gpa_feed: GpaFeed,
+    gpa_cache: Option<Arc<RwLock<GpaCache>>>,
 ) {
-    // sqlx can copy the connection string, password included, into its error.
-    let mut listener = PgListener::connect(url).await.unwrap_or_else(|err| {
-        panic!(
-            "slot syncronizer: failed to connect the listener: {}",
-            redact_password(&err.to_string(), url)
-        )
-    });
-    listener
-        .listen(SLOTS_CHANNEL)
-        .await
-        .expect("slot syncronizer: LISTEN failed");
-    tracing::info!(target: "slot_syncronizer", "Listening on {SLOTS_CHANNEL}");
-
+    let mut syncronizer = Syncronizer {
+        data,
+        anchor_tx,
+        mint_cache,
+        gpa_feed,
+        gpa_cache,
+        last_confirmed: None,
+    };
     loop {
-        // `Ok(None)` means the connection dropped and notifications were lost.
-        let notification = tokio::time::timeout(IDLE_TIMEOUT, listener.try_recv())
-            .await
-            .unwrap_or_else(|_| {
-                panic!("slot syncronizer: no slot notification for {IDLE_TIMEOUT:?}")
-            })
-            .expect("slot syncronizer: listener error")
-            .expect("slot syncronizer: listener connection lost");
-        let row: SlotRow = serde_json::from_str(notification.payload()).unwrap_or_else(|e| {
-            panic!(
-                "slot syncronizer: bad {SLOTS_CHANNEL} payload {:?}: {e}",
-                notification.payload()
-            )
-        });
+        let failure = syncronizer.listen(url).await;
+        tracing::warn!(target: "slot_syncronizer", "{failure}; unhealthy until a notification arrives, reconnecting in {RECONNECT_DELAY:?}");
+        syncronizer.mark_unhealthy().await;
+        tokio::time::sleep(RECONNECT_DELAY).await;
+    }
+}
+
+struct Syncronizer {
+    data: Arc<RwLock<SlotSyncronizerData>>,
+    anchor_tx: Option<watch::Sender<Option<Anchor>>>,
+    mint_cache: MintCache,
+    gpa_feed: GpaFeed,
+    gpa_cache: Option<Arc<RwLock<GpaCache>>>,
+    /// The newest confirmed row applied, as the caches saw it.
+    last_confirmed: Option<SlotRow>,
+}
+
+impl Syncronizer {
+    /// Applies notifications on a new connection until it fails, and returns why.
+    async fn listen(&mut self, url: &str) -> String {
+        // sqlx can copy the connection string, password included, into its error.
+        let redacted = |err: sea_orm::sqlx::Error| redact_password(&err.to_string(), url);
+        let mut listener = match PgListener::connect(url).await {
+            Ok(listener) => listener,
+            Err(err) => return format!("failed to connect the listener: {}", redacted(err)),
+        };
+        if let Err(err) = listener.listen(SLOTS_CHANNEL).await {
+            return format!("LISTEN failed: {}", redacted(err));
+        }
+        tracing::info!(target: "slot_syncronizer", "Listening on {SLOTS_CHANNEL}");
+
+        loop {
+            // `Ok(None)` means the connection dropped and notifications were lost.
+            let notification = match tokio::time::timeout(IDLE_TIMEOUT, listener.try_recv()).await {
+                Ok(Ok(Some(notification))) => notification,
+                Ok(Ok(None)) => return "listener connection lost".to_string(),
+                Ok(Err(err)) => return format!("listener error: {}", redacted(err)),
+                Err(_) => return format!("no slot notification for {IDLE_TIMEOUT:?}"),
+            };
+            let row: SlotRow = serde_json::from_str(notification.payload()).unwrap_or_else(|e| {
+                panic!(
+                    "slot syncronizer: bad {SLOTS_CHANNEL} payload {:?}: {e}",
+                    notification.payload()
+                )
+            });
+            self.handle(row).await;
+        }
+    }
+
+    /// Applies the last confirmed row again with `health = false`, so the caches see the flip.
+    async fn mark_unhealthy(&mut self) {
+        match self.last_confirmed.clone() {
+            Some(last) => {
+                self.handle(SlotRow {
+                    health: false,
+                    written_at_us: None,
+                    ..last
+                })
+                .await
+            }
+            None => self.data.write().expect("Failed to lock slot data").healthy = false,
+        }
+    }
+
+    async fn handle(&mut self, row: SlotRow) {
+        let data = &self.data;
+        // A health change reaches the caches on the confirmed row, even without a slot advance.
+        let health_flip = row.commitment == COMMITMENT_CONFIRMED
+            && self
+                .last_confirmed
+                .as_ref()
+                .is_none_or(|last| last.health != row.health);
         // The cache must hold a slot's mint changes before a request can pick that slot.
-        if mint_cache.is_enabled() && confirmed_advance(&data, &row) {
-            mint_cache
-                .api()
-                .on_confirmed(row.slot as u64, row.blockhash.as_deref(), row.health);
+        if self.mint_cache.is_enabled() && (health_flip || confirmed_advance(data, &row)) {
+            self.mint_cache.api().on_confirmed(
+                row.slot as u64,
+                row.blockhash.as_deref(),
+                row.health,
+            );
+        }
+        // Postgres may have changed below the cached gPA slots while unhealthy; the feed clears its own.
+        if !self.gpa_feed.is_enabled()
+            && row.health
+            && row.commitment == COMMITMENT_CONFIRMED
+            && self
+                .last_confirmed
+                .as_ref()
+                .is_some_and(|last| !last.health)
+            && let Some(cache) = &self.gpa_cache
+        {
+            tracing::info!(target: "gpa_cache", slot = row.slot, "indexer healthy again; dropping the cached queries");
+            let freed = cache
+                .write()
+                .expect("gpa cache rwlock poisoned")
+                .take_queries();
+            drop(freed);
         }
         // The fed gPA queries must hold a slot before a request can pick that slot.
-        if gpa_feed.is_enabled() && slot_advance(&data, &row) {
-            let (feed, row) = (gpa_feed.clone(), row.clone());
+        if self.gpa_feed.is_enabled() && (health_flip || slot_advance(data, &row)) {
+            let (feed, row) = (self.gpa_feed.clone(), row.clone());
             let commitment = if row.commitment == COMMITMENT_CONFIRMED {
                 "confirmed"
             } else {
@@ -186,8 +264,11 @@ async fn run(
             .expect("slot syncronizer: gpa cache feed update panicked");
             crate::modules::cache::feed::observe_phase(commitment, "gate", started.elapsed());
         }
-        apply(&data, anchor_tx.as_ref(), &row);
+        apply(data, self.anchor_tx.as_ref(), &row);
         record_notify_delay(&row);
+        if row.commitment == COMMITMENT_CONFIRMED {
+            self.last_confirmed = Some(row);
+        }
     }
 }
 

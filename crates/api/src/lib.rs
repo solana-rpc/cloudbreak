@@ -113,6 +113,7 @@ pub async fn run(config: &str) -> cloudbreak_core::Result<()> {
             anchor_tx,
             mint_cache.clone(),
             gpa_feed.clone(),
+            gpa_processor.cache().cloned(),
         ) {
             Some((handle, data)) => (future::Either::Left(handle), Some(data)),
             None => (future::Either::Right(future::pending()), None),

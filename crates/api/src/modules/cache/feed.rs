@@ -307,9 +307,10 @@ impl GpaFeed {
             state.unhealthy = true;
         } else if std::mem::take(&mut state.unhealthy) {
             // The indexer repaired a gap: Postgres changed below the slots the queries came from.
-            tracing::info!(target: "gpa_cache", slot, "indexer healthy again; dropping the fed queries");
+            tracing::info!(target: "gpa_cache", slot, "indexer healthy again; dropping the cached queries");
             count_reset("health_restored");
-            inner.remove_fed_queries();
+            let freed = inner.cache_write().take_queries();
+            drop(freed);
         }
 
         let confirmed = Cursor {
@@ -605,20 +606,6 @@ impl Inner {
         lap = Instant::now();
         drop(freed);
         phases.free = lap.elapsed();
-    }
-
-    /// Removes every fed query, so the next request rebuilds it from Postgres.
-    fn remove_fed_queries(&self) {
-        let mut cache = self.cache_write();
-        let fed: Vec<NormalizedQuery> = cache
-            .queries
-            .keys()
-            .filter(|q| self.is_fed(q))
-            .cloned()
-            .collect();
-        let freed: Vec<CachedQuery> = fed.iter().filter_map(|q| cache.take_query(q)).collect();
-        drop(cache);
-        drop(freed);
     }
 
     /// Stops serving the fed queries from memory until they catch up from the new ring.
