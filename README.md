@@ -915,6 +915,8 @@ The map also speeds up the finalize-slot cleanup. The `accounts` and `snapshot_a
 
 The map is meant for owner-partitioned tables, where it routes the cleanup to one partition. When an account changes owner, the map writes a zero-lamport row under the old owner at the slot of the new row, so `getProgramAccounts` of the old owner stops listing the account. Until the cleanup removes it, that row ties with the live row in by-pubkey reads. Enable the API's `[accounts-owner-map]` section with the map. The by-pubkey reads (`getAccountInfo`, `getMultipleAccounts`, `getBalance`, `getTokenAccountBalance`, `getTokenSupply`, `getTokenLargestAccounts`, `simulateTransaction` and the mint lookups) then break that slot tie by lamports, so the live row wins. With the section absent or disabled, those queries do not change.
 
+Without the map, an owner change writes no row under the old owner, so `getProgramAccounts` drops a version when any newer row of its pubkey exists, under any owner. With the API's `[accounts-owner-map]` enabled, that check reads only rows of the requested program, which prunes it to one partition. On owner-partitioned tables, enable the map on both binaries: without it the check probes every partition.
+
 ### Slot Synchronizer
 
 The API server's `[slot-syncronizer]` section keeps the latest slots in memory from Postgres `LISTEN`/`NOTIFY` on `cloudbreak_slots`. Enabled by default. Disable with `enabled = false` if not needed.

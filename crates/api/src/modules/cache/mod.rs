@@ -254,7 +254,11 @@ impl GpaSql {
     pub fn new(template: &str, input: &GpaDbQueryInput, cache_slot: Option<u64>) -> Self {
         let filters = &input.sql_filters;
         let latest_slot = filters.params.len() + 1;
-        let mut sql = template
+        let mut sql = input
+            .state
+            .accounts_owner_map
+            .api()
+            .program_accounts_sql(template)
             .replace("-- {accounts_filters}", &filters.accounts)
             .replace("-- {snapshot_filters}", &filters.snapshot)
             .replace("{program}", &bytea_literal(input.program))
@@ -1045,4 +1049,26 @@ pub enum MaybeJsonAccount {
 pub struct KeyedRpcAccount {
     pub pubkey: Pubkey,
     pub account: RpcKeyedAccount,
+}
+
+#[cfg(test)]
+mod tests {
+    use cloudbreak_core::AccountsOwnerMapConfig;
+    use cloudbreak_core::modules::account_owner_map::AccountOwnerMapApi;
+
+    #[test]
+    fn program_accounts_queries_drop_the_owner_term_without_the_owner_map() {
+        let enabled =
+            AccountOwnerMapApi::from_config(Some(&AccountsOwnerMapConfig { enabled: true }));
+        for template in [
+            include_str!("../../db/getProgramAccounts.sql"),
+            include_str!("./gpa_with_cache.sql"),
+        ] {
+            assert_eq!(enabled.program_accounts_sql(template), template);
+            let sql = AccountOwnerMapApi::default().program_accounts_sql(template);
+            assert!(template.contains("newer.owner = {program}"));
+            assert!(!sql.contains("newer.owner"));
+            assert!(sql.contains("newer.pubkey = latest.pubkey"));
+        }
+    }
 }

@@ -39,6 +39,18 @@ impl AccountOwnerMapApi {
         };
         Cow::Owned(template.replace(OWNER_TIE_BREAK_PLACEHOLDER, tie_break))
     }
+
+    /// Without the map an owner change writes no row under the old owner, so the disabled handle
+    /// drops the owner term of the getProgramAccounts superseded-row check.
+    pub fn program_accounts_sql<'a>(&self, template: &'a str) -> Cow<'a, str> {
+        if self.is_enabled() {
+            return Cow::Borrowed(template);
+        }
+        Cow::Owned(template.replace(
+            "newer.owner = {program}\n            AND newer.pubkey",
+            "newer.pubkey",
+        ))
+    }
 }
 
 #[cfg(test)]
