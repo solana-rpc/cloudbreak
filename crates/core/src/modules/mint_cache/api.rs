@@ -524,8 +524,9 @@ impl Inner {
         let mut store = MintStore::presized();
         let mut rows = 0u64;
         let mut after = Pubkey::default();
+        let last = Pubkey::new_from_array([u8::MAX; 32]);
         loop {
-            let page = MintRow::read_page(pool, &after).await?;
+            let page = MintRow::read_page(pool, &after, &last).await?;
             let Some(last) = page.last() else {
                 break;
             };

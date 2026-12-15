@@ -17,14 +17,24 @@
 //! TODO: This cache could potentially be used to speed up snapshot
 //! deduplication at startup.
 
+use crate::modules::warm_restart::{ExportedSnapshot, SEED_READERS};
+use futures::{TryStreamExt, future::try_join_all};
+use sea_orm::sqlx::{self, Row};
 use sea_orm::{ConnectionTrait, DatabaseConnection, ExecResult, Statement, Value};
 use solana_pubkey::Pubkey;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque, hash_map::Entry},
     sync::{Arc, Mutex, OnceLock, RwLock},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::time::timeout;
+
+type OwnerMap = RwLock<HashMap<Pubkey, AccountOwnerItem>>;
+
+/// Rows per map update while seeding.
+const SEED_BATCH: usize = 10_000;
+/// Heap pages per seed scan range: 1 GiB with 8 KiB pages.
+const SEED_RANGE_PAGES: i64 = 131_072;
 
 pub static ACCOUNTS_OWNER_MAP: OnceLock<Arc<RwLock<HashMap<Pubkey, AccountOwnerItem>>>> =
     OnceLock::new();
@@ -36,7 +46,7 @@ pub static ACCOUNTS_OWNER_MAP: OnceLock<Arc<RwLock<HashMap<Pubkey, AccountOwnerI
 #[derive(Clone, Default)]
 pub struct AccountOwnerMap {
     /// If set to `None`, it will efectivelly make the module a no-op
-    accounts: Option<Arc<RwLock<HashMap<Pubkey, AccountOwnerItem>>>>,
+    accounts: Option<Arc<OwnerMap>>,
     db: DatabaseConnection,
     query_timeout: Duration,
     /// List of (pubkey, owner) pairs that have changed their owner for a given slot
@@ -123,6 +133,63 @@ impl AccountOwnerMap {
                     .insert(pubkey, AccountOwnerItem { owner, slot });
             }
         }
+    }
+
+    /// Fills the map with the newest live version of every account at the exported snapshot.
+    pub async fn seed_from_db(&self, snapshot: &ExportedSnapshot) -> anyhow::Result<()> {
+        let Some(accounts) = &self.accounts else {
+            return Ok(());
+        };
+        let started = Instant::now();
+        let mut reader = snapshot.import().await?;
+        // A plain table has no partition tree rows, so it is listed by name too.
+        let tables: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT oid::regclass::text, \
+             pg_relation_size(oid) / current_setting('block_size')::bigint \
+             FROM pg_class WHERE relkind = 'r' AND oid IN ( \
+                SELECT 'accounts'::regclass UNION ALL SELECT 'snapshot_accounts'::regclass \
+                UNION ALL SELECT relid FROM pg_partition_tree('accounts') \
+                UNION ALL SELECT relid FROM pg_partition_tree('snapshot_accounts'))",
+        )
+        .fetch_all(&mut *reader)
+        .await?;
+        drop(reader);
+        let mut ranges = VecDeque::new();
+        for (table, pages) in tables {
+            for start in (0..pages.max(1)).step_by(SEED_RANGE_PAGES as usize) {
+                let end = start + SEED_RANGE_PAGES;
+                // The last range is open, so pages added since the size read are scanned too.
+                let upper = if end < pages {
+                    format!(" AND ctid < '({end},0)'")
+                } else {
+                    String::new()
+                };
+                ranges.push_back(format!(
+                    "SELECT pubkey, owner, lamports, slot FROM {table} \
+                     WHERE ctid >= '({start},0)'{upper}"
+                ));
+            }
+        }
+        let range_count = ranges.len();
+        let ranges = Mutex::new(ranges);
+        let readers = (0..SEED_READERS).map(|_| seed_ranges(accounts, snapshot, &ranges));
+        let closes = try_join_all(readers).await?;
+
+        // A close removes the versions older than it, whatever order the ranges ran in.
+        let mut map = accounts.write().expect("Failed to write accounts");
+        for (pubkey, slot) in closes.into_iter().flatten() {
+            if map.get(&pubkey).is_some_and(|item| item.slot < slot) {
+                map.remove(&pubkey);
+            }
+        }
+        tracing::info!(
+            target: "account_owner_map",
+            "seeded {} accounts from {} ranges in {} seconds",
+            map.len(),
+            range_count,
+            started.elapsed().as_secs_f64()
+        );
+        Ok(())
     }
 
     /// Returns the (pubkeys, owners) pairs that owner-route the closed-account cleanup at
@@ -323,6 +390,53 @@ impl AccountOwnerMap {
                 format!("AccountOwnerMap: {:.2} MB, {} items", mb, items)
             }
             None => "AccountOwnerMap: not initialized".to_string(),
+        }
+    }
+}
+
+/// Seeds the rows of the scan ranges one reader takes. Returns the zero-lamport rows.
+async fn seed_ranges(
+    accounts: &OwnerMap,
+    snapshot: &ExportedSnapshot,
+    ranges: &Mutex<VecDeque<String>>,
+) -> anyhow::Result<Vec<(Pubkey, u64)>> {
+    let mut reader = snapshot.import().await?;
+    let mut closes = Vec::new();
+    let mut batch = Vec::with_capacity(SEED_BATCH);
+    loop {
+        let Some(sql) = ranges.lock().expect("Failed to lock ranges").pop_front() else {
+            return Ok(closes);
+        };
+        let mut rows = sqlx::query(&sql).fetch(&mut *reader);
+        while let Some(row) = rows.try_next().await? {
+            let pubkey = Pubkey::new_from_array(row.try_get::<[u8; 32], _>("pubkey")?);
+            let slot = row.try_get::<i64, _>("slot")? as u64;
+            if row.try_get::<i64, _>("lamports")? == 0 {
+                closes.push((pubkey, slot));
+                continue;
+            }
+            let owner = Pubkey::new_from_array(row.try_get::<[u8; 32], _>("owner")?);
+            batch.push((pubkey, AccountOwnerItem { owner, slot }));
+            if batch.len() == SEED_BATCH {
+                seed_rows(accounts, &mut batch);
+            }
+        }
+        seed_rows(accounts, &mut batch);
+    }
+}
+
+/// The newest version of each account wins. A seed never records an owner change.
+fn seed_rows(accounts: &OwnerMap, batch: &mut Vec<(Pubkey, AccountOwnerItem)>) {
+    let mut map = accounts.write().expect("Failed to write accounts");
+    for (pubkey, item) in batch.drain(..) {
+        match map.entry(pubkey) {
+            Entry::Occupied(mut entry) if entry.get().slot < item.slot => {
+                entry.insert(item);
+            }
+            Entry::Occupied(_) => {}
+            Entry::Vacant(entry) => {
+                entry.insert(item);
+            }
         }
     }
 }

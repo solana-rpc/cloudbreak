@@ -24,11 +24,12 @@ const SUPPLY_FAIL_PIN_CAP: usize = 200_000;
 
 /// Builds the tracker from config. Returns the disabled handle when the `[supply]`
 /// section is absent or off. When on it panics on any unmet node requirement, so
-/// a misconfigured node never serves a wrong total.
+/// a misconfigured node never serves a wrong total. A `warm` start keeps the ring.
 pub async fn from_config(
     db: &DatabaseConnection,
     config: &IndexConfig,
     non_circulating: NonCirculatingTracker,
+    warm: bool,
 ) -> SupplyTracker {
     let Some(supply) = config.supply.as_ref().filter(|s| s.enabled) else {
         return SupplyTracker::default();
@@ -69,7 +70,7 @@ pub async fn from_config(
     }
 
     // Clear a prior run's rows so a stale total is never served before the seed.
-    if let Err(e) = db.execute_unprepared("DELETE FROM supply").await {
+    if !warm && let Err(e) = db.execute_unprepared("DELETE FROM supply").await {
         tracing::error!(target: "supply_tracker", "failed to clear prior supply rows: {:?}", e);
     }
 

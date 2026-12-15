@@ -7,8 +7,12 @@
 //! `nonCirculatingAccounts`. The list is written once at the bootstrap flip and
 //! then only on a block that changed membership.
 
-use super::{NonCirculatingTracker, StakeBlock};
+use super::lists::NON_CIRCULATING_ACCOUNTS;
+use super::{CLOCK_SYSVAR_ID, NonCirculatingTracker, StakeBlock};
+use crate::modules::warm_restart::{ExportedSnapshot, newest_row};
 use crate::{IndexConfig, STAKE_PROGRAM_ID};
+use futures::TryStreamExt;
+use sea_orm::sqlx::{self, Row};
 use sea_orm::{
     ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement, Value, sea_query::ArrayType,
 };
@@ -55,6 +59,48 @@ impl NonCirculatingTracker {
         ))
         .await?;
         tracing::info!(target: "create_database_indexes", "created idx_{table}_stake in {} seconds", start_time.elapsed().as_secs_f64());
+        Ok(())
+    }
+
+    /// Seeds the newest stake, pinned and Clock rows at the exported snapshot, then flips Live.
+    pub async fn seed_from_db(
+        &self,
+        db: &DatabaseConnection,
+        snapshot: &ExportedSnapshot,
+    ) -> anyhow::Result<()> {
+        if !self.is_enabled() {
+            return Ok(());
+        }
+        let start_time = Instant::now();
+        let stake = format!("'\\x{}'::bytea", hex::encode(STAKE_PROGRAM_ID));
+        let sql = format!(
+            "SELECT keys.pubkey, newest.owner, newest.lamports, newest.slot, newest.data FROM ( \
+                SELECT pubkey FROM accounts WHERE owner = {stake} \
+                UNION SELECT pubkey FROM snapshot_accounts WHERE owner = {stake} \
+                UNION SELECT unnest($1::bytea[]) \
+             ) keys CROSS JOIN {} WHERE newest.lamports > 0",
+            newest_row("keys.pubkey")
+        );
+        let keys: Vec<Vec<u8>> = NON_CIRCULATING_ACCOUNTS
+            .iter()
+            .chain([&CLOCK_SYSVAR_ID])
+            .map(|pubkey| pubkey.to_bytes().to_vec())
+            .collect();
+        let mut reader = snapshot.import().await?;
+        let mut rows = sqlx::query(&sql).bind(keys).fetch(&mut *reader);
+        let mut seeded = 0usize;
+        while let Some(row) = rows.try_next().await? {
+            let pubkey = Pubkey::new_from_array(row.try_get::<[u8; 32], _>("pubkey")?);
+            let owner = Pubkey::new_from_array(row.try_get::<[u8; 32], _>("owner")?);
+            let lamports = row.try_get::<i64, _>("lamports")? as u64;
+            let slot = row.try_get::<i64, _>("slot")? as u64;
+            let data: Vec<u8> = row.try_get("data")?;
+            self.seed_account(&pubkey, &owner, lamports, &data, slot);
+            seeded += 1;
+        }
+        tracing::info!(target: "non_circulating", "seeded {seeded} accounts from the database in {} seconds", start_time.elapsed().as_secs_f64());
+        self.finish_bootstrap_and_persist(db).await;
+        anyhow::ensure!(self.is_live(), "non-circulating membership did not go live");
         Ok(())
     }
 

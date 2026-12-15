@@ -5,11 +5,14 @@
 
 //! Warm restart: the indexer keeps its database across restarts and resumes after the resume
 //! point, the newest slot that cleanup may have deleted below. [`WarmRestart`] is the module's
-//! handle. `persist.rs` holds the `resume_point` SQL that `cloudbreak-migration warm-check` shares.
+//! handle. `persist.rs` holds the `resume_point` SQL that `cloudbreak-migration warm-check` shares,
+//! and `snapshot.rs` the snapshot every warm seed reads.
 
 mod persist;
+mod snapshot;
 
-pub use persist::{ResumePoint, fingerprint};
+pub use persist::{ResumePoint, clear_rolled_back_mints, fingerprint, rewind_mints};
+pub use snapshot::{ExportedSnapshot, SEED_READERS, newest_row};
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};

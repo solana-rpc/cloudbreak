@@ -121,7 +121,8 @@ pub async fn run(config: &str) -> CloudbreakResult<()> {
     // reads the previous balance from the stake map and a bounded hot-accounts
     // cache, so it needs a full index, the owner map off, owner partitioning off,
     // and the snapshot anchor. `from_config` validates all of it.
-    let supply_tracker = supply::persist::from_config(&db, &config, non_circulating.clone()).await;
+    let supply_tracker =
+        supply::persist::from_config(&db, &config, non_circulating.clone(), false).await;
 
     // Fills `mints` after the snapshot load, then writes only real mint changes per block.
     if let Some(mint_cache) = &config.mint_cache {

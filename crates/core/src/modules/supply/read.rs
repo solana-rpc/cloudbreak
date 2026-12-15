@@ -33,6 +33,22 @@ fn decimal_to_u64(value: Decimal, column: &str) -> Result<u64, anyhow::Error> {
         .ok_or_else(|| anyhow::anyhow!("supply.{} {} does not fit in u64", column, value))
 }
 
+/// The total of the ring row at exactly `slot`, if it is kept.
+pub async fn load_total_at(
+    db: &DatabaseConnection,
+    slot: u64,
+) -> Result<Option<u64>, anyhow::Error> {
+    let row = db
+        .query_one(Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            "SELECT total FROM supply WHERE slot = $1",
+            [(slot as i64).into()],
+        ))
+        .await?;
+    row.map(|row| decimal_to_u64(row.try_get("", "total")?, "total"))
+        .transpose()
+}
+
 /// Reads the retained ring rows (oldest first) and the member list. Returns
 /// `None` while the ring is empty, so the API degrades to node-unhealthy rather
 /// than serving a partial total.

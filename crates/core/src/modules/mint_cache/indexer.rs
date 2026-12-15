@@ -10,12 +10,17 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use futures::TryStreamExt;
+use futures::future::try_join_all;
 use sea_orm::DatabaseConnection;
+use sea_orm::sqlx::PgConnection;
 use solana_pubkey::Pubkey;
 use yellowstone_grpc_proto::geyser::SubscribeUpdateAccountInfo;
 
 use super::MintChange;
-use super::db::{MintRow, UPSERT_CHUNK, upsert_rows, write_last_db_slot};
+use super::db::{
+    AccountRow, MintRow, UPSERT_CHUNK, read_rolled_back_mints, upsert_rows, write_last_db_slot,
+};
 use super::operational_endpoints::LastBlock;
 use super::store::{ChangeKind, MintStore, StoredMint};
 use crate::config::MintCacheConfig;
@@ -24,6 +29,8 @@ use crate::metrics::{
     observe_mint_cache_stage, observe_mint_changes, set_mint_cache_startup_seconds,
     set_mint_entries,
 };
+use crate::modules::warm_restart::{ExportedSnapshot, SEED_READERS, clear_rolled_back_mints};
+use crate::utils::token::MintState;
 
 pub(super) struct Inner {
     /// Keeps all mints included immutable ones: without them, every mint or burn of one would look like a
@@ -228,6 +235,74 @@ impl MintCacheIndexer {
         Ok(())
     }
 
+    /// Rebuilds the store at the resume point from `mints` and the account tables, then ends the bootstrap.
+    pub async fn seed_from_db(
+        &self,
+        db: &DatabaseConnection,
+        snapshot: &ExportedSnapshot,
+        resume_slot: u64,
+        mints_slot: u64,
+    ) -> anyhow::Result<()> {
+        let Some(inner) = &self.0 else {
+            return Ok(());
+        };
+        let started = Instant::now();
+        {
+            let mut state = lock(inner);
+            state.last_slot = state.last_slot.max(resume_slot);
+        }
+        let loaded = load_mints(inner, snapshot).await?;
+
+        let mut reader = snapshot.import().await?;
+        let rolled_back = read_rolled_back_mints(&mut reader).await?;
+        for keys in rolled_back.chunks(PROBE_CHUNK) {
+            let mut newest = newest_mints(&mut reader, keys).await?;
+            let mut state = lock(inner);
+            for pubkey in keys {
+                // A key without a mint at the resume point gets a tombstone there.
+                let (slot, mint) = match newest.remove(pubkey) {
+                    Some((slot, mint)) => (slot, Some(mint)),
+                    None => (resume_slot, None),
+                };
+                if state.store.apply_row(*pubkey, slot, mint).is_some() {
+                    state.mark_pending(*pubkey, slot);
+                }
+            }
+        }
+
+        // Nothing changed after `mints_slot` when it is the resume point.
+        let mut window = 0usize;
+        if mints_slot < resume_slot {
+            let mut rows = AccountRow::stream_after(&mut reader, mints_slot);
+            while let Some(row) = rows.try_next().await? {
+                if let Some(change) = row.change() {
+                    lock(inner).apply(row.pubkey, row.slot, change);
+                    window += 1;
+                }
+            }
+        }
+        drop(reader);
+        if mints_slot < resume_slot {
+            let mutable = lock(inner).store.mutable_pubkeys();
+            let chunk = mutable.len().div_ceil(SEED_READERS).max(1);
+            let probes = mutable
+                .chunks(chunk)
+                .map(|keys| probe_closes(inner, snapshot, keys, resume_slot));
+            try_join_all(probes).await?;
+        }
+
+        self.finish_bootstrap(db).await?;
+        clear_rolled_back_mints(db).await?;
+        tracing::info!(
+            loaded,
+            rolled_back = rolled_back.len(),
+            window,
+            seconds = started.elapsed().as_secs_f64(),
+            "mint cache: seeded from the database"
+        );
+        Ok(())
+    }
+
     /// Waits out a running write, then writes the pending rows and, once bootstrapped, `last_db_slot`.
     pub async fn flush_and_wait(&self, db: &DatabaseConnection, query_timeout_secs: u64) {
         let Some(inner) = &self.0 else {
@@ -313,6 +388,76 @@ impl MintCacheIndexer {
             );
         }
     }
+}
+
+/// Keys per newest-row read.
+const PROBE_CHUNK: usize = 10_000;
+
+/// Loads every `mints` row into the store, one reader per key range. Not marked for a write.
+async fn load_mints(inner: &Mutex<Inner>, snapshot: &ExportedSnapshot) -> anyhow::Result<u64> {
+    let last_of = |range: usize| {
+        let mut last = [u8::MAX; 32];
+        last[0] = ((range + 1) * 256 / SEED_READERS - 1) as u8;
+        Pubkey::new_from_array(last)
+    };
+    let loads = (0..SEED_READERS).map(|range| async move {
+        let mut after = match range {
+            0 => Pubkey::default(),
+            _ => last_of(range - 1),
+        };
+        let last = last_of(range);
+        let mut reader = snapshot.import().await?;
+        let mut rows = 0u64;
+        loop {
+            let page = MintRow::read_page(&mut *reader, &after, &last).await?;
+            let Some(row) = page.last() else {
+                return Ok::<_, anyhow::Error>(rows);
+            };
+            after = row.pubkey;
+            rows += page.len() as u64;
+            let mut state = lock(inner);
+            for row in page {
+                state.store.apply_row(row.pubkey, row.slot, row.state);
+            }
+        }
+    });
+    Ok(try_join_all(loads).await?.into_iter().sum())
+}
+
+/// The newest row of each of `pubkeys` that is a live mint, with its slot.
+async fn newest_mints(
+    reader: &mut PgConnection,
+    pubkeys: &[Pubkey],
+) -> anyhow::Result<HashMap<Pubkey, (u64, MintState)>> {
+    let rows = AccountRow::read_newest(reader, pubkeys).await?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|row| match row.change()? {
+            MintChange::Live(mint) => Some((row.pubkey, (row.slot, mint))),
+            MintChange::Closed => None,
+        })
+        .collect())
+}
+
+/// Closes at `resume_slot` each mutable mint whose newest row is not a live mint.
+async fn probe_closes(
+    inner: &Mutex<Inner>,
+    snapshot: &ExportedSnapshot,
+    pubkeys: &[Pubkey],
+    resume_slot: u64,
+) -> anyhow::Result<()> {
+    let mut reader = snapshot.import().await?;
+    for keys in pubkeys.chunks(PROBE_CHUNK) {
+        let mut newest = newest_mints(&mut reader, keys).await?;
+        let mut state = lock(inner);
+        for pubkey in keys {
+            match newest.remove(pubkey) {
+                Some((slot, mint)) => state.apply(*pubkey, slot, MintChange::Live(mint)),
+                None => state.apply(*pubkey, resume_slot, MintChange::Closed),
+            };
+        }
+    }
+    Ok(())
 }
 
 /// Writes `rows` in the background, then `last_db_slot = new_last_db_slot` when set.

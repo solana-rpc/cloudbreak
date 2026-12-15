@@ -8,12 +8,15 @@
 
 use std::time::Duration;
 
-use sea_orm::sqlx::{self, PgPool, Row, postgres::PgRow};
+use futures::{Stream, StreamExt};
+use sea_orm::sqlx::{self, PgConnection, PgExecutor, PgPool, Row, postgres::PgRow};
 use solana_pubkey::Pubkey;
 use spl_token_2022_interface::extension::interest_bearing_mint::InterestBearingConfig;
 use spl_token_2022_interface::extension::scaled_ui_amount::ScaledUiAmountConfig;
 
-use crate::utils::token::{MintConfigs, MintState};
+use super::MintChange;
+use crate::modules::warm_restart::newest_row;
+use crate::utils::token::{LEGACY_TOKEN_PROGRAM_ID, MintConfigs, MintState, TOKEN_2022_PROGRAM_ID};
 
 /// Rows per upsert statement. Each column is one array bind, so the bind count stays at 7.
 pub(super) const UPSERT_CHUNK: usize = 50_000;
@@ -63,16 +66,21 @@ impl MintRow {
         .collect()
     }
 
-    /// The next page of rows after `pubkey`, in key order: the API startup load reads the whole
-    /// table page by page. An empty page is the end.
-    pub async fn read_page(pool: &PgPool, after: &Pubkey) -> Result<Vec<Self>, sqlx::Error> {
+    /// The next page of rows after `after` up to `last`, in key order; an empty page is the end.
+    pub async fn read_page<'c>(
+        executor: impl PgExecutor<'c>,
+        after: &Pubkey,
+        last: &Pubkey,
+    ) -> Result<Vec<Self>, sqlx::Error> {
         sqlx::query(
             "SELECT pubkey, slot, decimals, mutable, closed, interest_bearing_config, \
-             scaled_ui_amount_config FROM mints WHERE pubkey > $1 ORDER BY pubkey LIMIT $2",
+             scaled_ui_amount_config FROM mints WHERE pubkey > $1 AND pubkey <= $2 \
+             ORDER BY pubkey LIMIT $3",
         )
         .bind(after.to_bytes().to_vec())
+        .bind(last.to_bytes().to_vec())
         .bind(LOAD_PAGE)
-        .fetch_all(pool)
+        .fetch_all(executor)
         .await?
         .iter()
         .map(Self::from_pg_row)
@@ -117,6 +125,77 @@ impl MintRow {
             state,
         })
     }
+}
+
+/// One account version, as the warm seed reads it from the account tables.
+pub(super) struct AccountRow {
+    pub pubkey: Pubkey,
+    pub slot: u64,
+    owner: Pubkey,
+    lamports: u64,
+    data: Vec<u8>,
+}
+
+impl AccountRow {
+    pub fn change(&self) -> Option<MintChange> {
+        MintChange::parse(&self.pubkey, &self.owner, self.lamports, &self.data)
+    }
+
+    fn from_pg_row(row: PgRow) -> Result<Self, sqlx::Error> {
+        Ok(Self {
+            pubkey: Pubkey::new_from_array(row.try_get::<[u8; 32], _>("pubkey")?),
+            slot: row.try_get::<i64, _>("slot")? as u64,
+            owner: Pubkey::new_from_array(row.try_get::<[u8; 32], _>("owner")?),
+            lamports: row.try_get::<i64, _>("lamports")? as u64,
+            data: row.try_get("data")?,
+        })
+    }
+
+    /// The newest version of each of `pubkeys`; a key without a row is left out.
+    pub async fn read_newest(
+        conn: &mut PgConnection,
+        pubkeys: &[Pubkey],
+    ) -> Result<Vec<Self>, sqlx::Error> {
+        let keys: Vec<Vec<u8>> = pubkeys.iter().map(|key| key.to_bytes().to_vec()).collect();
+        let sql = format!(
+            "SELECT keys.pubkey, newest.owner, newest.lamports, newest.slot, newest.data \
+             FROM unnest($1::bytea[]) AS keys(pubkey) CROSS JOIN {}",
+            newest_row("keys.pubkey")
+        );
+        let rows = sqlx::query(&sql).bind(keys).fetch_all(conn).await?;
+        rows.into_iter().map(Self::from_pg_row).collect()
+    }
+
+    /// The newest version of every account written after `slot` that may be a mint or a close.
+    pub fn stream_after(
+        conn: &mut PgConnection,
+        slot: u64,
+    ) -> impl Stream<Item = Result<Self, sqlx::Error>> + '_ {
+        let token_programs = vec![
+            LEGACY_TOKEN_PROGRAM_ID.to_bytes().to_vec(),
+            TOKEN_2022_PROGRAM_ID.to_bytes().to_vec(),
+        ];
+        sqlx::query(
+            "SELECT pubkey, owner, lamports, slot, data FROM ( \
+                SELECT DISTINCT ON (pubkey) pubkey, owner, lamports, slot, data FROM accounts \
+                WHERE slot > $1 ORDER BY pubkey, slot DESC, lamports DESC \
+             ) newest WHERE lamports = 0 OR owner = ANY($2)",
+        )
+        .bind(slot as i64)
+        .bind(token_programs)
+        .fetch(conn)
+        .map(|row| row.and_then(Self::from_pg_row))
+    }
+}
+
+/// The keys whose `mints` rows a warm restart rolled back.
+pub(super) async fn read_rolled_back_mints(
+    conn: &mut PgConnection,
+) -> Result<Vec<Pubkey>, sqlx::Error> {
+    let keys: Vec<[u8; 32]> = sqlx::query_scalar("SELECT pubkey FROM rolled_back_mints")
+        .fetch_all(conn)
+        .await?;
+    Ok(keys.into_iter().map(Pubkey::new_from_array).collect())
 }
 
 /// The `mints` columns of some rows, one array per column, in the upsert's bind order.

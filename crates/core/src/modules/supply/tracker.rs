@@ -202,6 +202,16 @@ impl SupplyTracker {
         }
     }
 
+    /// Goes Live at the resume point with its ring row's total; blocks at or below it count nothing.
+    pub fn resume(&self, slot: u64, total: u64) {
+        let Some(inner) = &self.0 else { return };
+        let mut state = inner.state();
+        state.status = SupplyStatus::Live;
+        state.total = total;
+        state.slot = slot;
+        state.startup_slot = slot;
+    }
+
     pub fn startup_slot(&self) -> Option<u64> {
         let inner = self.0.as_deref()?;
         let state = inner.state();

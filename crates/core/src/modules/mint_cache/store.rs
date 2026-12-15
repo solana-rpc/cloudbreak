@@ -181,6 +181,11 @@ impl MintStore {
         Some(ChangeKind::Close)
     }
 
+    /// The keys of the mutable mints: the only ones that can close.
+    pub(super) fn mutable_pubkeys(&self) -> Vec<Pubkey> {
+        self.mutable.keys().copied().collect()
+    }
+
     pub fn immutable_len(&self) -> usize {
         self.immutable.len()
     }

@@ -108,3 +108,35 @@ pub(super) async fn delete_resume_point(db: &impl ConnectionTrait) -> Result<(),
         .await?;
     Ok(())
 }
+
+/// Moves the mint rows above `resume_slot` to `rolled_back_mints` and keeps `mints_slot`.
+pub async fn rewind_mints(db: &impl ConnectionTrait, resume_slot: u64) -> Result<(), DbErr> {
+    let slot = Value::from(resume_slot as i64);
+    db.execute(Statement::from_sql_and_values(
+        DatabaseBackend::Postgres,
+        "UPDATE resume_point SET mints_slot = COALESCE(mints_slot, \
+         (SELECT LEAST(mints_saved_slot, $1) FROM environment_info \
+          WHERE id = 1 AND mints_saved_slot IS NOT NULL)) WHERE id = 1",
+        [slot.clone()],
+    ))
+    .await?;
+    db.execute(Statement::from_sql_and_values(
+        DatabaseBackend::Postgres,
+        "WITH moved AS (DELETE FROM mints WHERE slot > $1 RETURNING pubkey) \
+         INSERT INTO rolled_back_mints SELECT pubkey FROM moved ON CONFLICT DO NOTHING",
+        [slot],
+    ))
+    .await?;
+    db.execute_unprepared("UPDATE environment_info SET mints_saved_slot = NULL WHERE id = 1")
+        .await?;
+    Ok(())
+}
+
+/// Ends a mint rewind once `mints` is complete again.
+pub async fn clear_rolled_back_mints(db: &impl ConnectionTrait) -> Result<(), DbErr> {
+    db.execute_unprepared(
+        "UPDATE resume_point SET mints_slot = NULL WHERE id = 1; DELETE FROM rolled_back_mints;",
+    )
+    .await?;
+    Ok(())
+}

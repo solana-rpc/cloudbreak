@@ -110,7 +110,7 @@ pub mod tracker;
 
 use std::time::Duration;
 
-pub use read::{SupplyRow, SupplySnapshot, load_latest_supply};
+pub use read::{SupplyRow, SupplySnapshot, load_latest_supply, load_total_at};
 pub use tracker::{
     BlockOutcome, Pending, SUPPLY_RING_SLOTS, SupplyCommit, SupplySummary, SupplyTracker,
 };
