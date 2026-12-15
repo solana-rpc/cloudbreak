@@ -151,7 +151,7 @@ async fn run_orchestrator(state: HashCheckerState) -> Result<()> {
     let tracker_endpoint = state.snapshot_cfg.tracker_endpoint.endpoint.clone();
 
     let snapshot_pair =
-        sidecar::get_snapshot_data(&tracker_endpoint, Some(target_slot), false, true).await?;
+        sidecar::get_snapshot_data(&tracker_endpoint, Some(target_slot), false, true, None).await?;
 
     let incremental_snapshot_data = snapshot_pair
         .incremental_snapshot

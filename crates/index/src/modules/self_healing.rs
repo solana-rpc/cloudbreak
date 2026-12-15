@@ -354,6 +354,7 @@ impl SelfHealingState {
                 let snapshot_pair = match fetch_snapshot_pair_for_gap_filling(
                     &snapshot_config.tracker_endpoint.endpoint,
                     newest_slot_in_gaps_list,
+                    confirmed_gaps_list[0].saturating_sub(1),
                 )
                 .await
                 {
@@ -437,6 +438,7 @@ impl SelfHealingState {
                     snapshot_pair,
                     snapshot_config,
                     covered_gaps_list.clone(),
+                    db.clone(),
                 ) {
                     Ok((handle, rx)) => (handle, rx),
                     Err(e) => {
@@ -600,12 +602,14 @@ impl SelfHealingState {
 async fn fetch_snapshot_pair_for_gap_filling(
     tracker_endpoint: &str,
     target_slot: u64,
+    max_base: u64,
 ) -> Result<SnapshotPair, anyhow::Error> {
     let snapshot_pair_future = cloudbreak_snapshot::sidecar::get_snapshot_data(
         tracker_endpoint,
         Some(target_slot),
+        false,
         true,
-        true,
+        Some(max_base),
     );
 
     tokio::time::timeout(Duration::from_secs(60), snapshot_pair_future).await?
@@ -621,6 +625,7 @@ fn download_and_process_snapshot_for_gap_filling(
     snapshot_pair: SnapshotPair,
     config: SnapshotConfig,
     gaps_list: Vec<u64>,
+    db: DatabaseConnection,
 ) -> Result<
     (
         JoinHandle<Result<(), anyhow::Error>>,
@@ -641,25 +646,37 @@ fn download_and_process_snapshot_for_gap_filling(
         cloudbreak_snapshot::sidecar::snapshot_base_dir_timestamped(incremental_snapshot_data.slot);
 
     let handle = tokio::spawn(async move {
-        cloudbreak_snapshot::sidecar::download_snapshot_file(
-            &snapshot_pair.downloading_endpoint,
-            incremental_snapshot_data.clone(),
-            SnapshotType::Incremental,
-            &base_dir,
-        )
-        .await?;
+        let result = async {
+            cloudbreak_snapshot::sidecar::download_snapshot_file(
+                &snapshot_pair.downloading_endpoint,
+                incremental_snapshot_data.clone(),
+                SnapshotType::Incremental,
+                &base_dir,
+            )
+            .await?;
 
-        cloudbreak_snapshot::process_downloaded_snapshot_with_gap_filling(
-            incremental_snapshot_data.slot,
-            incremental_snapshot_data.file_name,
-            base_dir,
-            config,
-            gaps_list,
-            tx,
-        )
-        .await?;
+            cloudbreak_snapshot::process_downloaded_snapshot_with_gap_filling(
+                &db,
+                incremental_snapshot_data.slot,
+                incremental_snapshot_data.file_name,
+                base_dir.clone(),
+                config,
+                gaps_list,
+                tx,
+            )
+            .await
+        }
+        .await;
 
-        Ok(())
+        if let Err(e) = tokio::fs::remove_dir_all(&base_dir).await {
+            tracing::warn!(
+                "Failed to delete gap fill snapshot dir {:?}: {:?}",
+                base_dir,
+                e
+            );
+        }
+
+        result
     });
 
     Ok((handle, rx))

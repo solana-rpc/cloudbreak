@@ -76,6 +76,7 @@ pub async fn run(
         received_slot,
         true,
         false,
+        None,
     )
     .await?;
 
@@ -513,6 +514,7 @@ fn insert_into_temp_snapshot_account_versions_handler(
 
 /// Version of the `process_downloaded_snapshot` function that only processes the slots that are in the gaps list
 pub async fn process_downloaded_snapshot_with_gap_filling(
+    database: &DatabaseConnection,
     snapshot_slot: u64,
     incremental_snapshot_file_name: String,
     base_dir: PathBuf,
@@ -525,8 +527,19 @@ pub async fn process_downloaded_snapshot_with_gap_filling(
     let path = base_dir.join(&incremental_snapshot_file_name);
     let sidecar::UnpackedSnapshot {
         account_files: solana_snapshot,
+        stake_data,
         ..
     } = sidecar::unpack_compressed_snapshot(path, &base_dir, snapshot_slot)?;
+
+    if config.vote_accounts_enabled()
+        && let Err(e) = db_queries::persist_epoch_stakes(database, &stake_data).await
+    {
+        tracing::error!(
+            "Failed to persist epoch stakes from incremental snapshot: {:?}",
+            e
+        );
+    }
+
     let mut account_file_workers: JoinSet<Result<()>> = JoinSet::new();
     let accounts_file_concurency = config.accounts_file_concurency.unwrap_or(32);
     let programs_include = config

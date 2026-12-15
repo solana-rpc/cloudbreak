@@ -198,11 +198,14 @@ pub fn snapshot_base_dir_timestamped(slot: u64) -> PathBuf {
 /// It will block until the snapshots required are available
 ///
 /// `force_returned_incremental` will only return a pair that contains also an incremental snapshot
+///
+/// `max_base` skips pairs whose full snapshot slot is above it.
 pub async fn get_snapshot_data(
     tracker_endpoint: &str,
     target_slot: Option<u64>,
     save_to_file: bool,
     force_returned_incremental: bool,
+    max_base: Option<u64>,
 ) -> Result<SnapshotPair> {
     let client = reqwest::Client::new();
     let mut last_no_coverage_log: Option<Instant> = None;
@@ -233,40 +236,27 @@ pub async fn get_snapshot_data(
             file.write_all(pretty_json.as_bytes()).await?;
         }
 
-        // Highest slot covered by any pair offered by the tracker (incremental slot if present,
-        // full slot otherwise), used to log how far behind the tracker is when nothing covers
-        // the target slot.
-        let mut highest_available_slot: Option<u64> = None;
+        let pairs = json_value
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(SnapshotPair::parse)
+            .collect::<Result<Vec<_>>>()?;
 
-        for snapshot in json_value.as_array().unwrap() {
-            let snapshot_pair = SnapshotPair::parse(snapshot)?;
+        // Highest slot covered by any pair, logged to show how far behind the tracker is.
+        let highest_available_slot = pairs
+            .iter()
+            .map(|pair| {
+                pair.incremental_snapshot
+                    .as_ref()
+                    .map_or(pair.full_snapshot.slot, |incremental| incremental.slot)
+            })
+            .max();
 
-            let pair_covered_slot = snapshot_pair
-                .incremental_snapshot
-                .as_ref()
-                .map(|incremental| incremental.slot)
-                .unwrap_or(snapshot_pair.full_snapshot.slot);
-            highest_available_slot = Some(
-                highest_available_slot
-                    .map_or(pair_covered_slot, |slot| slot.max(pair_covered_slot)),
-            );
-
-            let is_covered = if let Some(target_slot) = target_slot {
-                snapshot_pair.check_target_slot(target_slot)?
-            } else {
-                true
-            };
-
-            // If incremental is required, we need to check that the snapshot pair contains an incremental snapshot
-            let is_incremental_flag_satisfied = if force_returned_incremental {
-                snapshot_pair.incremental_snapshot.is_some()
-            } else {
-                true
-            };
-
-            if is_covered && is_incremental_flag_satisfied {
-                return Ok(snapshot_pair);
-            }
+        if let Some(snapshot_pair) =
+            pick_pair(pairs, target_slot, force_returned_incremental, max_base)?
+        {
+            return Ok(snapshot_pair);
         }
 
         let should_log =
@@ -284,6 +274,30 @@ pub async fn get_snapshot_data(
 
         sleep(RETRY_WAIT_SECS).await;
     }
+}
+
+/// First pair that covers `target_slot`, has an incremental if forced and a base <= `max_base`.
+fn pick_pair(
+    pairs: Vec<SnapshotPair>,
+    target_slot: Option<u64>,
+    force_returned_incremental: bool,
+    max_base: Option<u64>,
+) -> Result<Option<SnapshotPair>> {
+    for snapshot_pair in pairs {
+        let is_covered = match target_slot {
+            Some(target_slot) => snapshot_pair.check_target_slot(target_slot)?,
+            None => true,
+        };
+        let has_incremental =
+            !force_returned_incremental || snapshot_pair.incremental_snapshot.is_some();
+        let base_fits =
+            max_base.is_none_or(|max_base| snapshot_pair.full_snapshot.slot <= max_base);
+
+        if is_covered && has_incremental && base_fits {
+            return Ok(Some(snapshot_pair));
+        }
+    }
+    Ok(None)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -502,4 +516,46 @@ pub struct AccountFileData {
     pub path: PathBuf,
     pub slot: u64,
     pub write_version: u64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pair(base_slot: u64, slot: u64) -> SnapshotPair {
+        let file =
+            |file_name: &str, slot: u64, base_slot: Option<u64>, snapshot_type| SnapshotData {
+                file_name: file_name.to_string(),
+                base_slot,
+                slot,
+                snapshot_type,
+                download_url: None,
+            };
+        SnapshotPair {
+            full_snapshot: file("full", base_slot, None, SnapshotType::Full),
+            incremental_snapshot: Some(file(
+                "incremental",
+                slot,
+                Some(base_slot),
+                SnapshotType::Incremental,
+            )),
+            downloading_endpoint: String::new(),
+        }
+    }
+
+    #[test]
+    fn picks_pair_with_base_at_or_below_max_base() {
+        let picked = pick_pair(
+            vec![pair(200, 250), pair(100, 250)],
+            Some(150),
+            true,
+            Some(149),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(picked.full_snapshot.slot, 100);
+
+        let picked = pick_pair(vec![pair(200, 250)], Some(150), true, Some(149)).unwrap();
+        assert!(picked.is_none());
+    }
 }
