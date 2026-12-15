@@ -14,4 +14,6 @@ SELECT
     FALSE AS executable,
     0 AS rent_epoch,
     '\x'::bytea AS account_data,
-    0 AS write_version;
+    0 AS write_version
+-- A replayed or repaired slot may already have its masks.
+ON CONFLICT DO NOTHING;
