@@ -72,6 +72,7 @@ pub async fn run(config: &str) -> CloudbreakResult<()> {
     panic_handler::start();
 
     let config = IndexConfig::try_load(config)?;
+    config.check_programs_filter_requires_owner_map()?;
 
     rustls::crypto::aws_lc_rs::default_provider()
         .install_default()

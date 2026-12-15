@@ -11,10 +11,10 @@ cleanup-delay-slots = 1
 cleanup-batch-size = 500
 
 # The in-memory owner map. At an owner change it masks the account under the old owner, and
-# it routes the cleanup to one owner partition. Meant for owner-partitioned tables. Enable the
-# API's [accounts-owner-map] section with it.
-# [accounts-owner-map]
-# enabled = false
+# it routes the cleanup to one owner partition. Meant for owner-partitioned tables. Required
+# with a [programs] filter. Enable the API's [accounts-owner-map] section with it.
+[accounts-owner-map]
+enabled = true
 
 # Maintains the running total-supply figure served by getSupply from a bounded
 # hot-accounts cache. Requires an empty [programs] filter, the owner map off,

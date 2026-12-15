@@ -170,6 +170,12 @@ impl AccountSelectorConfig {
     pub fn supports_largest_accounts(&self) -> bool {
         self.include.is_empty() && self.exclude.is_empty()
     }
+
+    /// A filtered index requires the owner map: when an account moves to a program outside the
+    /// filter, the indexer writes nothing for it, and only the map masks its old row.
+    pub fn requires_owner_map(&self) -> bool {
+        !self.include.is_empty() || !self.exclude.is_empty()
+    }
 }
 
 pub const VOTE_PROGRAM_ID: Pubkey =
@@ -655,6 +661,14 @@ impl IndexConfig {
         self.accounts_owner_map
             .as_ref()
             .is_some_and(|owner_map| owner_map.enabled)
+    }
+
+    pub fn check_programs_filter_requires_owner_map(&self) -> Result<()> {
+        anyhow::ensure!(
+            !self.programs.requires_owner_map() || self.accounts_owner_map_enabled(),
+            "a [programs] filter requires [accounts-owner-map] enabled = true"
+        );
+        Ok(())
     }
 
     pub fn vote_accounts_enabled(&self) -> bool {
@@ -2306,16 +2320,27 @@ url = "postgres://localhost/cloudbreak"
     }
 
     #[test]
-    fn indexer_owner_map_section_enables_the_map() {
+    fn indexer_programs_filter_requires_the_owner_map() {
         let example = include_str!("../../../example.cloudbreak.index.toml");
-        let config: IndexConfig = toml::from_str(example).unwrap();
-        assert!(!config.accounts_owner_map_enabled());
-
-        let config: IndexConfig = toml::from_str(&format!(
-            "{example}\n[accounts-owner-map]\nenabled = true\n"
-        ))
-        .unwrap();
+        let mut config: IndexConfig = toml::from_str(example).unwrap();
+        // The example filters [programs] to Stake and enables the owner map.
         assert!(config.accounts_owner_map_enabled());
+        config.check_programs_filter_requires_owner_map().unwrap();
+
+        config.accounts_owner_map = Some(AccountsOwnerMapConfig { enabled: false });
+        let err = config
+            .check_programs_filter_requires_owner_map()
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("[accounts-owner-map] enabled = true"), "{err}");
+
+        config.accounts_owner_map = None;
+        config.programs.exclude = vec![PubkeyDef(STAKE_PROGRAM_ID)];
+        config.programs.include = Vec::new();
+        assert!(config.check_programs_filter_requires_owner_map().is_err());
+
+        config.programs = AccountSelectorConfig::default();
+        config.check_programs_filter_requires_owner_map().unwrap();
     }
 
     #[test]

@@ -336,7 +336,7 @@ If you want to run a tracker outside Compose, point `endpoint` at it.
 
 #### `[accounts-owner-map]` (optional)
 
-Keeps each account's owner in memory. The section carries only `enabled` (default `false`). Enable the API's `[accounts-owner-map]` with it. See [Account Owner Map](#account-owner-map).
+Keeps each account's owner in memory. The section carries only `enabled` (default `false`). A `[programs]` filter requires it: the indexer refuses to start with a filter and the map off. Enable the API's `[accounts-owner-map]` with it. See [Account Owner Map](#account-owner-map).
 
 ```toml
 [accounts-owner-map]
@@ -849,6 +849,8 @@ Programs are configured in two different places, each serving a different purpos
 | **`included-programs` / `excluded-programs`** | Query tracker config (`cloudbreak.query-tracker.toml`) | Controls **which programs are eligible for automatic index creation**. This is a subset concern — it only makes sense to auto-index programs that are already being indexed. Use `excluded-programs` to skip programs like SPL Token that have too many accounts for useful indexes. |
 
 These two are independent but related: the indexer `[programs]` determines what data exists, and the query tracker programs control which of that data gets automatic database indexes.
+
+A non-empty indexer `[programs]` filter requires `[accounts-owner-map]` enabled, and the indexer refuses to start without it. When an account moves to a program outside the filter, the indexer writes nothing for it, so only the owner map knows to mask its old row. See [Account Owner Map](#account-owner-map).
 
 > **Note (storage layout):** If you want certain programs to get dedicated LIST partitions in the `accounts` / `snapshot_accounts` tables (a schema-level storage optimization, separate from the indexing filter above), configure `[pg-owner-partitions].programs-for-list-partition` in the migration TOML. This must be set before running migrations; changing it later requires re-running migrations (e.g. `fresh`). See [`crates/migration/README.md`](crates/migration/README.md).
 
