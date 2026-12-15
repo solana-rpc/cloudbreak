@@ -164,6 +164,8 @@ struct State {
 struct Shared {
     pinned: HashSet<Pubkey>,
     withdraw_authorities: HashSet<Pubkey>,
+    /// True when a warm restart seeds the map, so the Stake-owned index is built.
+    stake_index: bool,
     state: Mutex<State>,
 }
 
@@ -220,7 +222,7 @@ impl Shared {
 pub struct NonCirculatingTracker(Option<Arc<Shared>>);
 
 impl NonCirculatingTracker {
-    pub fn new() -> Self {
+    pub fn new(stake_index: bool) -> Self {
         let pinned: HashSet<Pubkey> = NON_CIRCULATING_ACCOUNTS.iter().copied().collect();
         Self(Some(Arc::new(Shared {
             state: Mutex::new(State {
@@ -235,11 +237,16 @@ impl NonCirculatingTracker {
             }),
             pinned,
             withdraw_authorities: WITHDRAW_AUTHORITY.iter().copied().collect(),
+            stake_index,
         })))
     }
 
     pub fn is_enabled(&self) -> bool {
         self.0.is_some()
+    }
+
+    pub(super) fn builds_stake_index(&self) -> bool {
+        self.0.as_deref().is_some_and(|shared| shared.stake_index)
     }
 
     pub fn is_live(&self) -> bool {
@@ -573,7 +580,7 @@ mod tests {
 
     /// A live tracker whose clock is at slot 10, epoch 5, timestamp 1000.
     pub(crate) fn live_tracker() -> NonCirculatingTracker {
-        let tracker = NonCirculatingTracker::new();
+        let tracker = NonCirculatingTracker::new(false);
         tracker.seed_account(
             &CLOCK_SYSVAR_ID,
             &Pubkey::default(),
@@ -713,7 +720,7 @@ mod tests {
 
     #[test]
     fn nothing_is_served_before_live() {
-        let t = NonCirculatingTracker::new();
+        let t = NonCirculatingTracker::new(false);
         t.apply_block(11, false, &[stake_account(pk(1), 100, 9, 0)]);
         assert!(!t.is_non_circulating(&pk(1)));
         assert_eq!(t.total(), None);

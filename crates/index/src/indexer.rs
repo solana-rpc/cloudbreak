@@ -150,6 +150,7 @@ pub async fn run(config: &str) -> CloudbreakResult<()> {
         .indexer()
         .create_index(&db, "accounts")
         .await?;
+    non_circulating.create_stake_index(&db, "accounts").await?;
     let mint_cache = MintCache::from_indexer_config(config.mint_cache.as_ref());
     let warm_restart = WarmRestart::from_config(&db, &config);
 

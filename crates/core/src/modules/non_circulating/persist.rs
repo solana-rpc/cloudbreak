@@ -8,12 +8,12 @@
 //! then only on a block that changed membership.
 
 use super::{NonCirculatingTracker, StakeBlock};
-use crate::IndexConfig;
+use crate::{IndexConfig, STAKE_PROGRAM_ID};
 use sea_orm::{
     ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement, Value, sea_query::ArrayType,
 };
 use solana_pubkey::Pubkey;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::time::timeout;
 
 /// Timeout for the member-list upsert at the bootstrap flip.
@@ -21,7 +21,7 @@ const BOOTSTRAP_TIMEOUT: Duration = Duration::from_secs(60);
 
 impl NonCirculatingTracker {
     /// Enabled when `[supply]` is on. Clears a prior run's member list so a stale list is
-    /// never served before the flip.
+    /// never served before the flip. Builds the Stake-owned index only with `[warm-restart]` on.
     pub async fn from_config(db: &DatabaseConnection, config: &IndexConfig) -> Self {
         if !config.supply_enabled() {
             return Self::default();
@@ -35,7 +35,27 @@ impl NonCirculatingTracker {
         {
             tracing::error!(target: "non_circulating", "failed to clear the prior member list: {:?}", e);
         }
-        Self::new()
+        Self::new(config.warm_restart_enabled())
+    }
+
+    /// Creates the index on `table` that a warm restart reads the stake accounts from.
+    pub async fn create_stake_index(
+        &self,
+        db: &DatabaseConnection,
+        table: &str,
+    ) -> anyhow::Result<()> {
+        if !self.builds_stake_index() {
+            return Ok(());
+        }
+        let start_time = Instant::now();
+        db.execute_unprepared(&format!(
+            "CREATE INDEX IF NOT EXISTS idx_{table}_stake ON {table} (pubkey, slot DESC) \
+             WHERE owner = '\\x{}'::bytea;",
+            hex::encode(STAKE_PROGRAM_ID)
+        ))
+        .await?;
+        tracing::info!(target: "create_database_indexes", "created idx_{table}_stake in {} seconds", start_time.elapsed().as_secs_f64());
+        Ok(())
     }
 
     /// Flips Live and persists the initial member list. No-op when disabled.

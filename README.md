@@ -998,6 +998,8 @@ Each request picks its slot once and uses it for its accounts and its mints.
 
 `[warm-restart]` is optional and off by default. The section is not yet acted on at startup: every start is still a cold load. When it is enabled, the indexer keeps a resume point in the unlogged `resume_point` table. The resume point is the newest slot below which cleanup may have deleted account versions; the indexer raises it before each cleanup drain. The supply ring keeps its row at the resume point. With the section off, the indexer writes nothing to `resume_point`.
 
+With `[supply]` also on, the indexer builds `idx_accounts_stake` at start and the cold load builds `idx_snapshot_accounts_stake`: partial indexes on `(pubkey, slot DESC)` over Stake-owned accounts, which a warm start reads the stake accounts from.
+
 `cloudbreak-migration warm-check` tells a job script whether the database can be kept. It exits 0 when the resume point exists, its schema epoch matches the binary, no applied migration is missing from the binary, and the migration config is unchanged. Otherwise it exits 1, and the script drops the schema before `cloudbreak-migration up`.
 
 ### OpenTelemetry Tracing

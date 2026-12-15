@@ -136,6 +136,9 @@ pub async fn run(
         .indexer()
         .create_index(&database, "snapshot_accounts")
         .await?;
+    non_circulating
+        .create_stake_index(&database, "snapshot_accounts")
+        .await?;
 
     // Membership flips first: every supply commit reads its running sum.
     non_circulating

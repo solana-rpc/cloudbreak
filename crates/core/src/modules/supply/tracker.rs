@@ -779,7 +779,7 @@ mod tests {
     /// transition exactly once. A miss resolves against the given DB row.
     #[test]
     fn ownership_transfer_counts_one_delta_per_transition() {
-        let nc = NonCirculatingTracker::new();
+        let nc = NonCirculatingTracker::new(false);
         nc.seed_account(
             &CLOCK_SYSVAR_ID,
             &Pubkey::default(),
