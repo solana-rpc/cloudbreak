@@ -89,7 +89,7 @@ pub async fn run(config: &str) -> CloudbreakResult<()> {
         .await
         .expect("Failed to connect to database");
 
-    EnvironmentInfo::upsert_filters(&db, &config.programs.with_omitted_excluded())
+    EnvironmentInfo::upsert_filters(&db, &config.programs)
         .await
         .expect("Failed to upsert indexer filter");
 

@@ -145,7 +145,9 @@ pub struct AccountSelectorConfig {
 
 impl AccountSelectorConfig {
     pub fn is_program_selected(&self, program: &Pubkey) -> bool {
-        if self.include.is_empty() {
+        if self.omits_data(program.as_ref()) {
+            false
+        } else if self.include.is_empty() {
             !self.exclude.iter().any(|p| &p.0 == program)
         } else {
             self.include.iter().any(|p| &p.0 == program)
@@ -207,17 +209,19 @@ impl EnvironmentInfo {
         } else {
             ("include", &filters.include)
         };
-        let programs_csv = programs
-            .iter()
-            .map(|p| p.0.to_string())
-            .collect::<Vec<_>>()
-            .join(",");
+        let csv = |programs: &[PubkeyDef]| {
+            programs
+                .iter()
+                .map(|p| p.0.to_string())
+                .collect::<Vec<_>>()
+                .join(",")
+        };
 
         db.execute(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
-            "INSERT INTO environment_info (id, mode, programs) VALUES (1, $1, $2) \
-             ON CONFLICT (id) DO UPDATE SET mode = EXCLUDED.mode, programs = EXCLUDED.programs",
-            [mode.into(), programs_csv.into()],
+            "INSERT INTO environment_info (id, mode, programs, omit_data) VALUES (1, $1, $2, $3) \
+             ON CONFLICT (id) DO UPDATE SET mode = EXCLUDED.mode, programs = EXCLUDED.programs, omit_data = EXCLUDED.omit_data",
+            [mode.into(), csv(programs).into(), csv(&filters.omit_data).into()],
         ))
         .await?;
 
@@ -228,7 +232,7 @@ impl EnvironmentInfo {
         let row = db
             .query_one(Statement::from_string(
                 DatabaseBackend::Postgres,
-                "SELECT mode, programs FROM environment_info WHERE id = 1".to_string(),
+                "SELECT mode, programs, omit_data FROM environment_info WHERE id = 1".to_string(),
             ))
             .await?
             .ok_or_else(|| {
@@ -236,15 +240,16 @@ impl EnvironmentInfo {
             })?;
 
         let mode: String = row.try_get("", "mode")?;
-        let programs: String = row.try_get("", "programs")?;
-        let programs = programs
-            .split(',')
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|s| Pubkey::from_str(s).map(PubkeyDef))
-            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let parse = |column: &str| -> Result<Vec<PubkeyDef>> {
+            let csv: String = row.try_get("", column)?;
+            let programs = csv.split(',').map(str::trim).filter(|s| !s.is_empty());
+            Ok(programs
+                .map(|s| Pubkey::from_str(s).map(PubkeyDef))
+                .collect::<std::result::Result<_, _>>()?)
+        };
+        let programs = parse("programs")?;
 
-        Ok(match mode.as_str() {
+        let mut filters = match mode.as_str() {
             "include" => AccountSelectorConfig {
                 include: programs,
                 ..Default::default()
@@ -254,7 +259,9 @@ impl EnvironmentInfo {
                 ..Default::default()
             },
             other => anyhow::bail!("Invalid filter mode: {}", other),
-        })
+        };
+        filters.omit_data = parse("omit_data")?;
+        Ok(filters)
     }
 
     pub async fn upsert_grpc_version(db: &DatabaseConnection, version: &str) -> Result<()> {
