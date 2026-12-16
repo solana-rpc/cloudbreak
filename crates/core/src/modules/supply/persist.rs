@@ -35,8 +35,10 @@ pub async fn from_config(
     };
 
     // Config-level requirements.
-    if !config.programs.supports_simulation() {
-        panic!("[supply] requires an empty [programs] filter so every account write is counted");
+    if !config.programs.include.is_empty() || !config.programs.exclude.is_empty() {
+        panic!(
+            "[supply] requires empty [programs] include and exclude so every account write is counted"
+        );
     }
     let Some(snapshot) = config.snapshot.as_ref() else {
         panic!("[supply] requires the [snapshot] section for the capitalization anchor");

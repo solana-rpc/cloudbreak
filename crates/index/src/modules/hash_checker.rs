@@ -289,11 +289,12 @@ pub async fn finalize_and_compare(
     };
 
     tracing::info!("hash-checker: computing DB LtHash at slot {}", covered);
-    let (db_hash, db_count) = compute_db_lt_hash(&db, covered, &config.programs).await?;
+    let programs = config.programs.with_omitted_excluded();
+    let (db_hash, db_count) = compute_db_lt_hash(&db, covered, &programs).await?;
 
     tracing::info!("hash-checker: computing snapshot LtHash");
     let (snap_hash, snap_count) =
-        compute_filtered_snapshot_lt_hash(&files, &metadata_path, &config.programs)?;
+        compute_filtered_snapshot_lt_hash(&files, &metadata_path, &programs)?;
 
     let db_cs = db_hash.checksum();
     let sn_cs = snap_hash.checksum();

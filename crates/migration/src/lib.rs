@@ -25,6 +25,7 @@ mod m20260717_000000_create_supply_tables;
 mod m20261008_000000_create_mints_table;
 mod m20261125_000000_lz4_account_data;
 mod m20261204_000000_largest_accounts_indexes;
+mod m20261215_000000_add_omit_data_to_environment_info;
 
 pub struct Migrator;
 
@@ -50,6 +51,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261008_000000_create_mints_table::Migration),
             Box::new(m20261125_000000_lz4_account_data::Migration),
             Box::new(m20261204_000000_largest_accounts_indexes::Migration),
+            Box::new(m20261215_000000_add_omit_data_to_environment_info::Migration),
         ]
     }
 }
