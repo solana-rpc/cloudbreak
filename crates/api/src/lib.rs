@@ -29,6 +29,8 @@ use tracing::info;
 
 pub mod db_query;
 pub mod error;
+#[cfg(fuzzing)]
+pub mod fuzz_api;
 mod grpc_feed;
 mod http;
 pub mod methods;

@@ -10,13 +10,15 @@ cargo-fuzz = true
 
 # Its own workspace, so normal builds, `cargo deny` and the root lock file never see it.
 [workspace]
-members = ["."]
+members = [".", "differential"]
 
 [dependencies]
 arbitrary = "1.4.1"
 base64 = "0.22"
 bs58 = "0.5.1"
+cloudbreak-api = { path = "../crates/api" }
 cloudbreak-core = { path = "../crates/core" }
+cloudbreak-query-tracker = { path = "../crates/query-tracker" }
 libfuzzer-sys = "0.4.10"
 serde_json = "1.0.143"
 solana-account-decoder = { version = "=4.5.0", features = ["agave-unstable-api"] }
@@ -41,6 +43,48 @@ bench = false
 [[bin]]
 name = "mint_ui_amount"
 path = "fuzz_targets/mint_ui_amount.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "gpa_filters"
+path = "fuzz_targets/gpa_filters.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "debug_query_params"
+path = "fuzz_targets/debug_query_params.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "account_encode"
+path = "fuzz_targets/account_encode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "simtx_decode"
+path = "fuzz_targets/simtx_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rpc_request_json"
+path = "fuzz_targets/rpc_request_json.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rpc_request_model"
+path = "fuzz_targets/rpc_request_model.rs"
 test = false
 doc = false
 bench = false

@@ -121,6 +121,9 @@ cloudbreak-index = { path = "crates/index" }
 cloudbreak-query-tracker = { path = "crates/query-tracker" }
 cloudbreak-snapshot = { path = "crates/snapshot" }
 
+[workspace.lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
+
 [workspace.lints.clippy]
 dbg_macro = "deny"
 print_stderr = "deny"

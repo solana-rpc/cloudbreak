@@ -1,6 +1,8 @@
 //! Input pools shared by the fuzz targets. Most picks come from values real clients send;
 //! a smaller share are edge values, so the fuzzer spends its time near real traffic.
 
+pub mod model;
+
 use arbitrary::{Result, Unstructured};
 use solana_pubkey::Pubkey;
 
