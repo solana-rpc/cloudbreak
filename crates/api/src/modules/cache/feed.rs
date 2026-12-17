@@ -36,12 +36,12 @@ const MAX_PENDING_SLOTS: usize = 32;
 
 /// One account write by a fed owner.
 #[derive(Debug)]
-struct LiveWrite {
-    owner: Pubkey,
-    lamports: u64,
-    executable: bool,
-    rent_epoch: u64,
-    data: Vec<u8>,
+pub(crate) struct LiveWrite {
+    pub(crate) owner: Pubkey,
+    pub(crate) lamports: u64,
+    pub(crate) executable: bool,
+    pub(crate) rent_epoch: u64,
+    pub(crate) data: Vec<u8>,
 }
 
 /// What one block changes for the fed owners.
@@ -703,7 +703,7 @@ fn advance(
 }
 
 /// The bytes the request path streams for this account (`process_row` then `serde_json`).
-fn encode(
+pub(crate) fn encode(
     pubkey: &Pubkey,
     write: &LiveWrite,
     encoding: UiAccountEncoding,
@@ -737,11 +737,11 @@ enum Filter {
     Any,
 }
 
-struct Filters(Vec<Filter>);
+pub(crate) struct Filters(Vec<Filter>);
 
 impl Filters {
     /// `ValueCmp` never reaches the cache (see `GpaProcessor::for_request`).
-    fn compile(filters: &[RpcFilterType]) -> Self {
+    pub(crate) fn compile(filters: &[RpcFilterType]) -> Self {
         Self(
             filters
                 .iter()
@@ -762,7 +762,7 @@ impl Filters {
     }
 
     /// Mirrors the SQL predicates of `utils::sql_filters` on a non-token program.
-    fn matches(&self, data: &[u8]) -> bool {
+    pub(crate) fn matches(&self, data: &[u8]) -> bool {
         self.0.iter().all(|filter| match filter {
             Filter::DataSize(size) => data.len() as u64 == *size,
             Filter::Memcmp { offset, bytes } => {

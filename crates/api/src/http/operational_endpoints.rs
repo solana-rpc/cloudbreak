@@ -359,26 +359,26 @@ pub fn gpa_cache_handler(
 }
 
 /// Parsed query parameters for the GPA cache debug endpoint.
-struct GpaCacheParams {
-    detail: GpaCacheDetail,
-    program: Option<Pubkey>,
-    with_pubkeys: bool,
-    min_size_bytes: Option<u64>,
-    max_size_bytes: Option<u64>,
-    min_cache_hit_percent: Option<f64>,
-    max_cache_hit_percent: Option<f64>,
-    limit: Option<usize>,
+pub(crate) struct GpaCacheParams {
+    pub(crate) detail: GpaCacheDetail,
+    pub(crate) program: Option<Pubkey>,
+    pub(crate) with_pubkeys: bool,
+    pub(crate) min_size_bytes: Option<u64>,
+    pub(crate) max_size_bytes: Option<u64>,
+    pub(crate) min_cache_hit_percent: Option<f64>,
+    pub(crate) max_cache_hit_percent: Option<f64>,
+    pub(crate) limit: Option<usize>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum GpaCacheDetail {
+pub(crate) enum GpaCacheDetail {
     Summary,
     Queries,
     Full,
 }
 
 impl GpaCacheParams {
-    fn from_query(query: Option<&str>) -> Result<Self, String> {
+    pub(crate) fn from_query(query: Option<&str>) -> Result<Self, String> {
         let mut detail = GpaCacheDetail::Summary;
         let mut program: Option<Pubkey> = None;
         let mut with_pubkeys = false;

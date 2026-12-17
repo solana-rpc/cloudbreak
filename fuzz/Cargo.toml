@@ -13,18 +13,41 @@ cargo-fuzz = true
 members = [".", "differential"]
 
 [dependencies]
+agave-reserved-account-keys = { version = "=4.5.0", features = ["agave-unstable-api"] }
+agave-transaction-view = "10.1.0"
 arbitrary = "1.4.1"
 base64 = "0.22"
+bincode = "1.3.3"
 bs58 = "0.5.1"
 cloudbreak-api = { path = "../crates/api" }
 cloudbreak-core = { path = "../crates/core" }
 cloudbreak-query-tracker = { path = "../crates/query-tracker" }
 libfuzzer-sys = "0.4.10"
 serde_json = "1.0.143"
+solana-account = "5.4.0"
 solana-account-decoder = { version = "=4.5.0", features = ["agave-unstable-api"] }
+solana-account-decoder-client-types = "=4.5.0"
+solana-clock = "4.0.0"
+solana-hash = "4.7.0"
+solana-message = "6.0.0"
+solana-packet = "4.5.0"
+solana-program-option = "3.1.0"
+solana-program-pack = "3.1.0"
 solana-pubkey = "4.4.0"
 solana-rpc-client-api = "=4.5.0"
+solana-runtime-transaction = { version = "=4.5.0", features = ["agave-unstable-api"] }
+solana-sdk-ids = "3.1.0"
+solana-signature = "3.6.0"
+solana-slot-history = { version = "3.2.0", features = ["wincode"] }
+solana-transaction = { version = "6.0.0", features = ["serde", "wincode"] }
+solana-transaction-error = "4.1.0"
+solana-transaction-status-client-types = "=4.5.0"
+solana-vote-interface = { version = "7.4.0", features = ["bincode"] }
+spl-generic-token = "2.0.1"
 spl-token-2022-interface = "4.0.0"
+spl-token-interface = "3.0.0"
+wincode = "0.6.3"
+zstd = "0.13"
 
 [[bin]]
 name = "value_cmp"
@@ -88,3 +111,6 @@ path = "fuzz_targets/rpc_request_model.rs"
 test = false
 doc = false
 bench = false
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }

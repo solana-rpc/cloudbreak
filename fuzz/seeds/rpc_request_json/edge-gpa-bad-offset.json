@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","id":1,"method":"getProgramAccounts","params":["11111111111111111111111111111111",{"filters":[{"memcmp":{"offset":"0","bytes":"1"}}]}]}

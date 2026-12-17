@@ -2,6 +2,8 @@
 //! a smaller share are edge values, so the fuzzer spends its time near real traffic.
 
 pub mod model;
+#[cfg(fuzzing)]
+pub mod rpc_oracle;
 
 use arbitrary::{Result, Unstructured};
 use solana_pubkey::Pubkey;

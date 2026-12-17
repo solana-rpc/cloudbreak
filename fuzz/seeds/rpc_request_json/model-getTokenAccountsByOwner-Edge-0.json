@@ -1,0 +1,1 @@
+{"id":1,"jsonrpc":"2.0","method":"getTokenAccountsByOwner","params":["CPJEbKPry1wm8E2CFLenpsZgcow9vGZ7opgZG2hAJHgp",{"programId":"TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"},{"commitment":null,"dataSlice":{"length":0,"offset":100000},"encoding":"jsonParsed"}]}

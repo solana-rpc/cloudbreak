@@ -1,0 +1,1 @@
+{"id":1,"jsonrpc":"2.0","method":"getTokenAccountsByMint","params":["EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",{"commitment":"finalized","dataSlice":{"length":32,"offset":32},"encoding":1.5}]}

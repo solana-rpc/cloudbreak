@@ -157,7 +157,7 @@ fn has_owner_prefix(filters: &[RpcFilterType]) -> bool {
 
 /// The lowest byte string above every string that starts with `prefix`: the prefix without its
 /// trailing 0xff bytes, plus one. `None` for an all-0xff prefix, which has no such string.
-fn prefix_upper_bound(prefix: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn prefix_upper_bound(prefix: &[u8]) -> Option<Vec<u8>> {
     let last = prefix.iter().rposition(|byte| *byte != 0xff)?;
     let mut upper = prefix[..=last].to_vec();
     upper[last] += 1;

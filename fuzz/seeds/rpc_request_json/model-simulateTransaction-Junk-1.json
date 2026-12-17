@@ -1,0 +1,1 @@
+{"id":1,"jsonrpc":"2.0","method":"simulateTransaction","params":["!!!",{"accounts":true,"commitment":"confirmed","innerInstructions":true,"minContextSlot":163214319,"replaceRecentBlockhash":0,"sigVerify":1}]}

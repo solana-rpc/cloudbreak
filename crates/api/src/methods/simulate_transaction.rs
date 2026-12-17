@@ -396,7 +396,7 @@ async fn build_active_feature_set(
 }
 
 // Feature account `activated_at`: bincode `Option<u64>` — 1 tag byte, then LE slot.
-fn parse_feature_activated_at(data: &[u8]) -> Option<u64> {
+pub(crate) fn parse_feature_activated_at(data: &[u8]) -> Option<u64> {
     if data.len() < 9 || data[0] == 0 {
         return None;
     }
@@ -517,7 +517,10 @@ const MAX_BASE64_LEGACY_SIZE: usize = 1644;
 const V1_BASE64_PREFIX_LOWER_BOUND: &[u8] = b"gQ";
 
 /// Decode the wire transaction per the requested encoding (base58 or base64).
-fn decode_transaction(data: &str, encoding: UiTransactionEncoding) -> Result<Vec<u8>, RpcError> {
+pub(crate) fn decode_transaction(
+    data: &str,
+    encoding: UiTransactionEncoding,
+) -> Result<Vec<u8>, RpcError> {
     let (bytes, max_raw_size) = match encoding {
         UiTransactionEncoding::Base58 | UiTransactionEncoding::Binary => {
             if data.len() > MAX_BASE58_SIZE {
@@ -794,7 +797,7 @@ fn to_ui_token_balance(info: &SvmTokenInfo) -> UiTransactionTokenBalance {
     }
 }
 
-fn ui_token_amount(amount: u64, decimals: u8) -> UiTokenAmount {
+pub(crate) fn ui_token_amount(amount: u64, decimals: u8) -> UiTokenAmount {
     // Agave's simulate token balances use the decimals alone, with no interest or scaling.
     token_amount_to_ui_amount_v3(amount, &SplTokenAdditionalDataV2::with_decimals(decimals))
 }
@@ -829,7 +832,7 @@ fn account_lock_limits(feature_set: &FeatureSet) -> TransactionAccountLockLimits
 }
 
 /// Sanitize as Agave's RuntimeTransaction does: limits, heap size and unique keys.
-fn sanitize_transaction(
+pub(crate) fn sanitize_transaction(
     versioned_tx: VersionedTransaction,
     address_loader: impl AddressLoader,
     reserved_keys: &HashSet<Pubkey>,
@@ -885,7 +888,7 @@ fn build_requested_accounts(
 
 /// Decimals for a token account under `jsonParsed`; without them the encoder falls
 /// back to base64. Empty mint data still resolves WSOL through the native-mint path.
-fn additional_mint_data(
+pub(crate) fn additional_mint_data(
     account: &AccountSharedData,
     mint_accounts: &HashMap<Pubkey, AccountSharedData>,
     encoding: UiAccountEncoding,
@@ -976,12 +979,12 @@ impl TransactionProcessingCallback for SimulationBank {}
 /// Resolves Address Lookup Tables from a pre-fetched `table -> addresses` map.
 /// Cheap to clone (the trait takes `self` by value); the map is behind an `Arc`.
 #[derive(Clone)]
-struct SimulationAddressLoader {
+pub(crate) struct SimulationAddressLoader {
     tables: Arc<HashMap<Pubkey, Vec<Pubkey>>>,
 }
 
 impl SimulationAddressLoader {
-    fn new(tables: HashMap<Pubkey, Vec<Pubkey>>) -> Self {
+    pub(crate) fn new(tables: HashMap<Pubkey, Vec<Pubkey>>) -> Self {
         Self {
             tables: Arc::new(tables),
         }

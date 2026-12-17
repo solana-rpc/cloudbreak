@@ -1,0 +1,1 @@
+{"id":12,"jsonrpc":"2.0","method":"getProgramAccounts","params":["Stake11111111111111111111111111111111111111",{"commitment":"finalized","encoding":"base58"}]}
