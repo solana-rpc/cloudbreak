@@ -1322,6 +1322,7 @@ dependencies = [
  "tracing-opentelemetry",
  "tracing-subscriber",
  "urlencoding",
+ "wincode",
  "yellowstone-grpc-proto",
 ]
 

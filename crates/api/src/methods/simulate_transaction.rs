@@ -104,7 +104,13 @@ pub async fn simulate_transaction(
 
     let encoding = config.encoding.unwrap_or(UiTransactionEncoding::Base58);
     let tx_bytes = decode_transaction(&transaction, encoding)?;
-    let mut versioned_tx: VersionedTransaction = bincode::deserialize(&tx_bytes).map_err(|_| {
+    // v1 transactions have their own wire layout, which only wincode reads.
+    let versioned_tx = if tx_bytes.first() == Some(&solana_message::v1::V1_PREFIX) {
+        wincode::deserialize_exact::<VersionedTransaction>(&tx_bytes).ok()
+    } else {
+        bincode::deserialize::<VersionedTransaction>(&tx_bytes).ok()
+    };
+    let mut versioned_tx = versioned_tx.ok_or_else(|| {
         RpcError::InvalidParamsWithMessage("failed to deserialize transaction".to_string())
     })?;
     // Agave reports any structural sanitize failure with this one fixed text.
