@@ -8,7 +8,10 @@ use base64::Engine as _;
 use rust_decimal::prelude::ToPrimitive;
 use sea_orm::sqlx::{self, Row};
 use solana_account::{AccountSharedData, ReadableAccount};
-use solana_account_decoder::parse_account_data::AccountAdditionalDataV3;
+use solana_account_decoder::parse_account_data::{
+    AccountAdditionalDataV3, SplTokenAdditionalDataV2,
+};
+use solana_account_decoder::parse_token::token_amount_to_ui_amount_v3;
 use solana_account_decoder::{UiAccountEncoding, encode_ui_account};
 use solana_account_decoder_client_types::{UiAccount, token::UiTokenAmount};
 use solana_accounts_db::account_locks::{
@@ -792,17 +795,8 @@ fn to_ui_token_balance(info: &SvmTokenInfo) -> UiTransactionTokenBalance {
 }
 
 fn ui_token_amount(amount: u64, decimals: u8) -> UiTokenAmount {
-    let ui_amount_string =
-        rust_decimal::Decimal::try_from_i128_with_scale(amount as i128, decimals as u32)
-            .map(|d| d.normalize().to_string())
-            .unwrap_or_else(|_| amount.to_string());
-    let ui_amount = ui_amount_string.parse::<f64>().ok();
-    UiTokenAmount {
-        ui_amount,
-        decimals,
-        amount: amount.to_string(),
-        ui_amount_string,
-    }
+    // Agave's simulate token balances use the decimals alone, with no interest or scaling.
+    token_amount_to_ui_amount_v3(amount, &SplTokenAdditionalDataV2::with_decimals(decimals))
 }
 
 /// Map recorded inner instructions as Agave does: skip empty lists, then
