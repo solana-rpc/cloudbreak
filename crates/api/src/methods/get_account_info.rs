@@ -128,7 +128,8 @@ pub async fn get_account_info(
         &account_shared_data,
         encoding,
         additional_mint_data,
-        data_slice,
+        // Agave ignores dataSlice for token accounts in jsonParsed, also in the base64 fallback.
+        data_slice.filter(|_| !(with_mint && is_token_program(&owner))),
     );
 
     Ok(RpcResponse {
@@ -139,7 +140,7 @@ pub async fn get_account_info(
 
 /// Extracts the mint pubkey (bytes 0..32) from a token account's raw data.
 /// Returns None if the data is shorter than 32 bytes.
-fn get_token_mint_from_data(data: &[u8]) -> Option<Pubkey> {
+pub(crate) fn get_token_mint_from_data(data: &[u8]) -> Option<Pubkey> {
     if data.len() < 32 {
         return None;
     }

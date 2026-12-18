@@ -157,7 +157,7 @@ fn has_owner_prefix(filters: &[RpcFilterType]) -> bool {
 
 /// The lowest byte string above every string that starts with `prefix`: the prefix without its
 /// trailing 0xff bytes, plus one. `None` for an all-0xff prefix, which has no such string.
-fn prefix_upper_bound(prefix: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn prefix_upper_bound(prefix: &[u8]) -> Option<Vec<u8>> {
     let last = prefix.iter().rposition(|byte| *byte != 0xff)?;
     let mut upper = prefix[..=last].to_vec();
     upper[last] += 1;
@@ -181,6 +181,10 @@ fn filter_sql(
         RpcFilterType::Memcmp(memcmp) => {
             let bytes = memcmp.bytes()?.to_vec();
             let offset = memcmp.offset();
+            // Agave never matches past the end of the data, and no account is larger than 10 MiB.
+            if offset > 10 * 1024 * 1024 {
+                return Some(("FALSE".to_string(), Vec::new()));
+            }
 
             if token_program {
                 if offset == TOKEN_ACCOUNT_OWNER_OFFSET && bytes.len() == 32 {
@@ -206,6 +210,11 @@ fn filter_sql(
                         Vec::new(),
                     ));
                 }
+            }
+
+            // As in Agave, an empty memcmp matches when the offset is within the data.
+            if bytes.is_empty() {
+                return Some((format!("length({table}.data) >= {offset}"), Vec::new()));
             }
 
             Some((

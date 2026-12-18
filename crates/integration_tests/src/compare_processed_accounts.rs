@@ -61,7 +61,7 @@ against reference Agave RPCs at equal context slots and against confirmed answer
 slot, and report latency per source. A mismatch on a slot that is not canonical is a fork.")]
 pub struct Args {
     /// Cloudbreak RPC endpoint URL, pinned to one API instance
-    #[arg(long, default_value = "http://10.43.10.2:26722")]
+    #[arg(long)]
     pub rpc: String,
     /// Agave reference RPC URL, repeatable. The first one is the canonical chain oracle
     #[arg(long = "reference", required = true)]

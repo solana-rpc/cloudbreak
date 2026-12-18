@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","id":1,"method":"getProgramAccounts","params":["JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4",{"filters":[{"valueCmp":{"left":{"Mem":{"offset":18446744073709551615,"value_type":"U64"}},"comparator":"Gt","right":{"Constant":"1"}}}]}]}

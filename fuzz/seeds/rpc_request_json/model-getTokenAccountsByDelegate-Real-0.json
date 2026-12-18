@@ -1,0 +1,1 @@
+{"id":1,"jsonrpc":"2.0","method":"getTokenAccountsByDelegate","params":["CrnJVQfQT9HDDhcV3DoUQsgtSwnoqEm161tLABnykC1q",{"mint":"HVbpJAQGNpkgBaYBZQBR1t7yFdvaYVp2vCQQfKKEN4tM"},{"commitment":"confirmed","encoding":"jsonParsed","minContextSlot":198656119}]}

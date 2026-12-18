@@ -4,16 +4,11 @@
  */
 
 use bytes::Bytes;
-use cloudbreak_core::modules::rpc_filter_type::RpcProgramAccountsConfig;
 use futures::FutureExt;
 use http_body_util::combinators::UnsyncBoxBody;
 use hyper::body::Incoming;
 use hyper::{Request, StatusCode};
 use serde::Serialize;
-use solana_commitment_config::CommitmentConfig;
-use solana_rpc_client_api::config::{
-    RpcAccountInfoConfig, RpcContextConfig, RpcSimulateTransactionConfig, RpcSupplyConfig,
-};
 use std::io;
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
@@ -21,15 +16,13 @@ use tokio::time::Instant;
 
 use crate::error::RpcError;
 use crate::http::CloudbreakRpcState;
+use crate::http::params::{DecodeError, DecodedCall, MethodGates, decode_call};
 use crate::http::server::{HttpHandlerResponse, ResponseBody};
 use crate::http::streaming::gpa_streaming_response_body;
 use crate::http::{
-    JsonRpcRequest, JsonRpcResponse, RequestContext, RpcRequestPayload, extract_optional_param,
-    extract_param, http_status_for_error, make_error_response, make_rpc_error_response,
-    require_params,
+    JsonRpcRequest, JsonRpcResponse, RequestContext, RpcRequestPayload, http_status_for_error,
+    make_error_response, make_rpc_error_response,
 };
-use crate::methods::get_token_accounts_by_owner::TokenAccountsFilter;
-use crate::methods::slot::RpcGetSlotConfig;
 use crate::methods::{
     get_token_accounts_by_delegate, get_token_accounts_by_mint, get_token_accounts_by_owner,
 };
@@ -154,9 +147,38 @@ async fn process_single_request(
 ) -> HttpHandlerResponse {
     let id = rpc_request.id.clone();
     let method = rpc_request.method.as_str();
+    // Agave rejects params that are not an array, an object or null as an invalid request.
+    if !matches!(
+        rpc_request.params,
+        serde_json::Value::Array(_) | serde_json::Value::Object(_) | serde_json::Value::Null
+    ) {
+        return make_rpc_error_response(id, &RpcError::InvalidRequest);
+    }
+    let start_time = Instant::now();
 
-    let (response_bytes, status): (Vec<u8>, StatusCode) = match method {
-        "getHealth" => {
+    let call = match decode_call(method, &rpc_request.params, &MethodGates::from_state(state)) {
+        Ok(call) => call,
+        Err(DecodeError::InvalidParams(e)) => return make_error_response(id, -32602, e),
+        Err(DecodeError::MethodNotFound) => {
+            let reason = if matches!(
+                method,
+                "getVoteAccounts"
+                    | "simulateTransaction"
+                    | "getSupply"
+                    | "getLargestAccounts"
+                    | "getTokenLargestAccounts"
+            ) {
+                "not enabled on this node"
+            } else {
+                "unknown method"
+            };
+            tracing::debug!("Method not found: {method} ({reason})");
+            return make_rpc_error_response(id, &RpcError::MethodNotFound);
+        }
+    };
+
+    let (response_bytes, status): (Vec<u8>, StatusCode) = match call {
+        DecodedCall::GetHealth => {
             let healthy = db_query::get_service_health(&state.database).await;
 
             let result = if !healthy {
@@ -167,61 +189,36 @@ async fn process_single_request(
 
             json_serialize_response(id, result, ctx).await
         }
-        "getSlot" => {
-            let config: Option<RpcGetSlotConfig> =
-                extract_param(&rpc_request.params, 0).ok().flatten();
+        DecodedCall::GetSlot(config) => {
             let slot = methods::slot::get_slot(state, config).await;
 
             json_serialize_response(id, slot, ctx).await
         }
-        "getVersion" => {
+        DecodedCall::GetVersion => {
             let version = methods::version::get_version(state).await;
 
             json_serialize_response(id, version, ctx).await
         }
-        "getGenesisHash" => {
+        DecodedCall::GetGenesisHash => {
             let hash = methods::genesis::get_genesis_hash(state).await;
 
             json_serialize_response(id, hash, ctx).await
         }
-        // Unsupported or disabled optional methods fall through to the method-not-found arm.
-        "getVoteAccounts" if state.vote_accounts_supported => {
-            let config: Option<methods::vote_accounts::GetVoteAccountsConfig> =
-                extract_param(&rpc_request.params, 0).ok().flatten();
+        DecodedCall::GetVoteAccounts(config) => {
             let result = methods::vote_accounts::get_vote_accounts(state, config).await;
             json_serialize_response(id, result, ctx).await
         }
-        "getSupply" if state.supply_enabled => {
-            let config: Option<RpcSupplyConfig> =
-                extract_param(&rpc_request.params, 0).ok().flatten();
+        DecodedCall::GetSupply(config) => {
             let result = methods::get_supply::get_supply(state, config).await;
             json_serialize_response(id, result, ctx).await
         }
-        "simulateTransaction" if state.simulation_supported => {
-            let transaction: String = match extract_param(&rpc_request.params, 0) {
-                Ok(p) => p,
-                Err(e) => return make_error_response(id, -32602, e),
-            };
-            let config: Option<RpcSimulateTransactionConfig> =
-                extract_param(&rpc_request.params, 1).ok().flatten();
+        DecodedCall::SimulateTransaction(transaction, config) => {
             let result =
                 methods::simulate_transaction::simulate_transaction(state, transaction, config)
                     .await;
             json_serialize_response(id, result, ctx).await
         }
-        "getAccountInfo" => {
-            let start_time = Instant::now();
-
-            let pubkey: String = match extract_param(&rpc_request.params, 0) {
-                Ok(p) => p,
-                Err(e) => return make_error_response(id, -32602, e),
-            };
-            let config: Option<RpcAccountInfoConfig> =
-                match extract_optional_param(&rpc_request.params, 1) {
-                    Ok(c) => c,
-                    Err(e) => return make_error_response(id, -32602, e),
-                };
-
+        DecodedCall::GetAccountInfo(pubkey, config) => {
             let result = methods::get_account_info::get_account_info(state, pubkey, config).await;
 
             let status_label = match result.as_ref() {
@@ -243,16 +240,7 @@ async fn process_single_request(
 
             json_response
         }
-        "getBalance" => {
-            let start_time = Instant::now();
-
-            let pubkey: String = match extract_param(&rpc_request.params, 0) {
-                Ok(p) => p,
-                Err(e) => return make_error_response(id, -32602, e),
-            };
-            let config: Option<RpcContextConfig> =
-                extract_param(&rpc_request.params, 1).ok().flatten();
-
+        DecodedCall::GetBalance(pubkey, config) => {
             let result = methods::get_balance::get_balance(state, pubkey, config).await;
 
             let status_label = match result.as_ref() {
@@ -277,19 +265,7 @@ async fn process_single_request(
 
             json_response
         }
-        "getMultipleAccounts" => {
-            let start_time = Instant::now();
-
-            let pubkeys: Vec<String> = match extract_param(&rpc_request.params, 0) {
-                Ok(p) => p,
-                Err(e) => return make_error_response(id, -32602, e),
-            };
-            let config: Option<RpcAccountInfoConfig> =
-                match extract_optional_param(&rpc_request.params, 1) {
-                    Ok(c) => c,
-                    Err(e) => return make_error_response(id, -32602, e),
-                };
-
+        DecodedCall::GetMultipleAccounts(pubkeys, config) => {
             let result =
                 methods::get_multiple_accounts::get_multiple_accounts(state, pubkeys, config).await;
 
@@ -319,15 +295,7 @@ async fn process_single_request(
 
             json_response
         }
-        "getProgramAccounts" => {
-            let gpa_global_start_time = Instant::now();
-
-            let program: String = match extract_param(&rpc_request.params, 0) {
-                Ok(p) => p,
-                Err(e) => return make_error_response(id, -32602, e),
-            };
-            let config: Option<RpcProgramAccountsConfig> =
-                extract_param(&rpc_request.params, 1).ok().flatten();
+        DecodedCall::GetProgramAccounts(program, config) => {
             let mint_resolver = MintResolver::new(
                 state,
                 &program,
@@ -356,7 +324,7 @@ async fn process_single_request(
             let body = match gpa_streaming_response_body(
                 id.clone(),
                 gpa_response,
-                gpa_global_start_time,
+                start_time,
                 ctx.clone(),
             )
             .await
@@ -381,16 +349,7 @@ async fn process_single_request(
                 };
             }
         }
-        "getTokenAccountsByMint" => {
-            let gpa_global_start_time = Instant::now();
-
-            let mint: String = match extract_param(&rpc_request.params, 0) {
-                Ok(m) => m,
-                Err(e) => return make_error_response(id, -32602, e),
-            };
-            let config: Option<get_token_accounts_by_mint::GetTokenAccountsByMintConfig> =
-                extract_param(&rpc_request.params, 1).ok().flatten();
-
+        DecodedCall::GetTokenAccountsByMint(mint, config) => {
             let gpa_response = match get_token_accounts_by_mint::get_token_accounts_by_mint(
                 state, mint, config,
             )
@@ -409,7 +368,7 @@ async fn process_single_request(
             let body = match gpa_streaming_response_body(
                 id.clone(),
                 gpa_response,
-                gpa_global_start_time,
+                start_time,
                 ctx.clone(),
             )
             .await
@@ -433,17 +392,7 @@ async fn process_single_request(
                 };
             }
         }
-        "getTokenAccountBalance" => {
-            let start_time = Instant::now();
-
-            let pubkey: String = match extract_param(&rpc_request.params, 0) {
-                Ok(p) => p,
-                Err(e) => return make_error_response(id, -32602, e),
-            };
-            // Agave: only a CommitmentConfig is accepted here (no minContextSlot).
-            let commitment: Option<CommitmentConfig> =
-                extract_param(&rpc_request.params, 1).ok().flatten();
-
+        DecodedCall::GetTokenAccountBalance(pubkey, commitment) => {
             let result = methods::get_token_account_balance::get_token_account_balance(
                 state, pubkey, commitment,
             )
@@ -475,17 +424,7 @@ async fn process_single_request(
 
             json_response
         }
-        "getTokenSupply" => {
-            let start_time = Instant::now();
-
-            let pubkey: String = match extract_param(&rpc_request.params, 0) {
-                Ok(p) => p,
-                Err(e) => return make_error_response(id, -32602, e),
-            };
-
-            let commitment: Option<CommitmentConfig> =
-                extract_param(&rpc_request.params, 1).ok().flatten();
-
+        DecodedCall::GetTokenSupply(pubkey, commitment) => {
             let result =
                 methods::get_token_supply::get_token_supply(state, pubkey, commitment).await;
 
@@ -515,20 +454,7 @@ async fn process_single_request(
 
             json_response
         }
-        "getLargestAccounts" => {
-            // Disabled method: clean JSON-RPC "Method not found".
-            if !state.largest_accounts.api().is_enabled() {
-                return make_rpc_error_response(id, &RpcError::MethodNotFound);
-            }
-
-            let start_time = Instant::now();
-
-            let config: Option<solana_rpc_client_api::config::RpcLargestAccountsConfig> =
-                match extract_optional_param(&rpc_request.params, 0) {
-                    Ok(config) => config,
-                    Err(e) => return make_error_response(id, -32602, e),
-                };
-
+        DecodedCall::GetLargestAccounts(config) => {
             let result = methods::get_largest_accounts::get_largest_accounts(state, config).await;
 
             let status_label = match &result {
@@ -557,24 +483,7 @@ async fn process_single_request(
 
             json_response
         }
-        "getTokenLargestAccounts" => {
-            // Disabled method: clean JSON-RPC "Method not found".
-            if !state.token_largest_accounts.api().is_enabled() {
-                return make_rpc_error_response(id, &RpcError::MethodNotFound);
-            }
-
-            let start_time = Instant::now();
-
-            let pubkey: String = match extract_param(&rpc_request.params, 0) {
-                Ok(p) => p,
-                Err(e) => return make_error_response(id, -32602, e),
-            };
-            let commitment: Option<CommitmentConfig> =
-                match extract_optional_param(&rpc_request.params, 1) {
-                    Ok(commitment) => commitment,
-                    Err(e) => return make_error_response(id, -32602, e),
-                };
-
+        DecodedCall::GetTokenLargestAccounts(pubkey, commitment) => {
             let result = methods::get_token_largest_accounts::get_token_largest_accounts(
                 state, pubkey, commitment,
             )
@@ -606,23 +515,7 @@ async fn process_single_request(
 
             json_response
         }
-        "getTokenAccountsByOwner" => {
-            let gpa_global_start_time = Instant::now();
-
-            if let Err(e) = require_params(&rpc_request.params, 2) {
-                return make_error_response(id, -32602, e);
-            }
-            let owner: String = match extract_param(&rpc_request.params, 0) {
-                Ok(o) => o,
-                Err(e) => return make_error_response(id, -32602, e),
-            };
-            let filter: TokenAccountsFilter = match extract_param(&rpc_request.params, 1) {
-                Ok(f) => f,
-                Err(e) => return make_error_response(id, -32602, e),
-            };
-            let config: Option<RpcAccountInfoConfig> =
-                extract_param(&rpc_request.params, 2).ok().flatten();
-
+        DecodedCall::GetTokenAccountsByOwner(owner, filter, config) => {
             let gpa_response = match get_token_accounts_by_owner::get_token_accounts_by_owner(
                 state, owner, filter, config,
             )
@@ -641,7 +534,7 @@ async fn process_single_request(
             let body = match gpa_streaming_response_body(
                 id.clone(),
                 gpa_response,
-                gpa_global_start_time,
+                start_time,
                 ctx.clone(),
             )
             .await
@@ -665,23 +558,7 @@ async fn process_single_request(
                 };
             }
         }
-        "getTokenAccountsByDelegate" => {
-            let gpa_global_start_time = Instant::now();
-
-            if let Err(e) = require_params(&rpc_request.params, 2) {
-                return make_error_response(id, -32602, e);
-            }
-            let delegate: String = match extract_param(&rpc_request.params, 0) {
-                Ok(d) => d,
-                Err(e) => return make_error_response(id, -32602, e),
-            };
-            let filter: TokenAccountsFilter = match extract_param(&rpc_request.params, 1) {
-                Ok(f) => f,
-                Err(e) => return make_error_response(id, -32602, e),
-            };
-            let config: Option<RpcAccountInfoConfig> =
-                extract_param(&rpc_request.params, 2).ok().flatten();
-
+        DecodedCall::GetTokenAccountsByDelegate(delegate, filter, config) => {
             let gpa_response = match get_token_accounts_by_delegate::get_token_accounts_by_delegate(
                 state, delegate, filter, config,
             )
@@ -700,7 +577,7 @@ async fn process_single_request(
             let body = match gpa_streaming_response_body(
                 id.clone(),
                 gpa_response,
-                gpa_global_start_time,
+                start_time,
                 ctx.clone(),
             )
             .await
@@ -723,18 +600,6 @@ async fn process_single_request(
                     body: ResponseBody::Streaming(body),
                 };
             }
-        }
-        _ => {
-            let reason = if matches!(
-                method,
-                "getVoteAccounts" | "simulateTransaction" | "getSupply"
-            ) {
-                "not enabled on this node"
-            } else {
-                "unknown method"
-            };
-            tracing::debug!("Method not found: {method} ({reason})");
-            return make_rpc_error_response(id, &RpcError::MethodNotFound);
         }
     };
 

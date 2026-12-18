@@ -1,0 +1,1 @@
+{"id":9,"jsonrpc":"2.0","method":"getProgramAccounts","params":["TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",{"commitment":"confirmed","encoding":"jsonParsed","filters":[{"dataSize":165},{"memcmp":{"bytes":"2nsveNLZqybj7rb92JeT7LMT2EkpwBF5mw6NeoTVpYKM","encoding":"base58","offset":1}}]}]}

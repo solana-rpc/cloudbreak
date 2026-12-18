@@ -1,0 +1,1 @@
+{"id":1,"jsonrpc":"2.0","method":"simulateTransaction","params":["AA==",{"commitment":"processed","encoding":"base58","minContextSlot":9223372036854775807}]}

@@ -42,6 +42,7 @@ pub struct CachedFeatureSet {
 }
 
 pub mod operational_endpoints;
+pub mod params;
 pub mod rpc;
 pub mod server;
 pub mod streaming;

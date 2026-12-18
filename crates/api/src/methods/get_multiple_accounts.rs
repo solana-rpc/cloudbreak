@@ -146,7 +146,8 @@ pub async fn get_multiple_accounts(
             &account_shared_data,
             encoding,
             additional_mint_data,
-            data_slice,
+            // Agave ignores dataSlice for token accounts in jsonParsed, also in the base64 fallback.
+            data_slice.filter(|_| !(with_mint && is_token_program(&owner))),
         );
 
         result.push(Some(ui_account));

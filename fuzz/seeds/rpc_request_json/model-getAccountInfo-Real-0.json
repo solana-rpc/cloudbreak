@@ -1,0 +1,1 @@
+{"id":1,"jsonrpc":"2.0","method":"getAccountInfo","params":["SMPLVC8MxZ5Bf5EfF7PaMiTCxoBAcmkbM2vkrvMK8ho",{"commitment":"confirmed","dataSlice":{"length":32,"offset":0},"encoding":null}]}

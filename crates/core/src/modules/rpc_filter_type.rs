@@ -145,7 +145,7 @@ impl ValueCmp {
                     Ok(WrappedValueType::U8(data[*offset]))
                 }
                 ValueType::U16 => {
-                    if *offset + 1 >= data.len() {
+                    if offset.saturating_add(1) >= data.len() {
                         return Err(RpcFilterError::InvalidValueCmp);
                     }
                     Ok(WrappedValueType::U16(u16::from_le_bytes(
@@ -153,7 +153,7 @@ impl ValueCmp {
                     )))
                 }
                 ValueType::U32 => {
-                    if *offset + 3 >= data.len() {
+                    if offset.saturating_add(3) >= data.len() {
                         return Err(RpcFilterError::InvalidValueCmp);
                     }
                     Ok(WrappedValueType::U32(u32::from_le_bytes(
@@ -161,7 +161,7 @@ impl ValueCmp {
                     )))
                 }
                 ValueType::U64 => {
-                    if *offset + 7 >= data.len() {
+                    if offset.saturating_add(7) >= data.len() {
                         return Err(RpcFilterError::InvalidValueCmp);
                     }
                     Ok(WrappedValueType::U64(u64::from_le_bytes(
@@ -169,7 +169,7 @@ impl ValueCmp {
                     )))
                 }
                 ValueType::U128 => {
-                    if *offset + 15 >= data.len() {
+                    if offset.saturating_add(15) >= data.len() {
                         return Err(RpcFilterError::InvalidValueCmp);
                     }
                     Ok(WrappedValueType::U128(u128::from_le_bytes(
