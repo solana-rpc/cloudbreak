@@ -26,7 +26,7 @@ and confirm every reported holder is a token account of the requested mint whose
 matches (an independent read path).")]
 pub struct Args {
     /// Cloudbreak RPC endpoint URL
-    #[arg(long, default_value = "http://10.43.10.2:26722")]
+    #[arg(long)]
     pub rpc: String,
 
     #[arg(long, default_value = "cloudbreak")]
