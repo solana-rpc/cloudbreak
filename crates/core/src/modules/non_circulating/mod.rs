@@ -35,8 +35,12 @@
 //!
 //! Enabled when `[supply]` is on. The snapshot pass
 //! seeds every stake and pinned account and the Clock sysvar through
-//! `seed_account`. `finish_bootstrap` evaluates every entry once, builds the
-//! expiry sets and the running sum, and flips Live. Before Live the tracker
+//! `seed_account`. A seed can be an older version of an account the snapshot
+//! later closed or gave another owner, so after the snapshot cleanup
+//! `finish_bootstrap_and_persist` drops every entry still at a stake version
+//! listed in `accounts_to_delete`. `finish_bootstrap` evaluates
+//! every entry once, builds the expiry sets and the running sum, and flips
+//! Live. Before Live the tracker
 //! serves nothing: `is_non_circulating` is false and `total` is `None`.
 //!
 //! Per block, `apply_block` advances the clock from the block's Clock sysvar,
