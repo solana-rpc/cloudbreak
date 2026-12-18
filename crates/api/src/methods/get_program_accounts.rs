@@ -21,6 +21,7 @@ use async_stream::try_stream;
 use cloudbreak_core::modules::rpc_filter_type::{
     RpcFilterType, RpcProgramAccountsConfig, account_matches_value_cmps, has_value_cmp,
 };
+use cloudbreak_core::utils::token::is_token_program;
 use futures::{Stream, StreamExt};
 use rust_decimal::prelude::ToPrimitive;
 use sea_orm::sqlx::postgres::PgRow;
@@ -521,7 +522,10 @@ pub fn process_row(
             &account,
             encoding,
             additional_mint_data,
-            data_slice,
+            // Agave ignores dataSlice for token accounts in jsonParsed, also in the base64 fallback.
+            data_slice.filter(|_| {
+                !(encoding == UiAccountEncoding::JsonParsed && is_token_program(&owner))
+            }),
         );
 
         Ok(KeyedRpcAccount {
