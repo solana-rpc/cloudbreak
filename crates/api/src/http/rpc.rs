@@ -154,6 +154,13 @@ async fn process_single_request(
 ) -> HttpHandlerResponse {
     let id = rpc_request.id.clone();
     let method = rpc_request.method.as_str();
+    // Agave rejects params that are not an array, an object or null as an invalid request.
+    if !matches!(
+        rpc_request.params,
+        serde_json::Value::Array(_) | serde_json::Value::Object(_) | serde_json::Value::Null
+    ) {
+        return make_rpc_error_response(id, &RpcError::InvalidRequest);
+    }
 
     let (response_bytes, status): (Vec<u8>, StatusCode) = match method {
         "getHealth" => {
