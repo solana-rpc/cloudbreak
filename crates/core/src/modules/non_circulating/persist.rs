@@ -8,13 +8,13 @@
 //! then only on a block that changed membership.
 
 use super::{NonCirculatingTracker, StakeBlock};
-use crate::IndexConfig;
+use crate::{IndexConfig, STAKE_PROGRAM_ID};
 use sea_orm::{
     ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement, Value, sea_query::ArrayType,
 };
 use solana_pubkey::Pubkey;
 use std::time::Duration;
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout};
 
 /// Timeout for the member-list upsert at the bootstrap flip.
 const BOOTSTRAP_TIMEOUT: Duration = Duration::from_secs(60);
@@ -38,8 +38,23 @@ impl NonCirculatingTracker {
         Self::new()
     }
 
-    /// Flips Live and persists the initial member list. No-op when disabled.
+    /// Drops the stale seeds, flips Live and persists the initial member list.
+    /// Runs after the snapshot cleanup. A failed check leaves it Bootstrapping.
     pub async fn finish_bootstrap_and_persist(&self, db: &DatabaseConnection) {
+        if !self.is_enabled() {
+            return;
+        }
+        let started = Instant::now();
+        match superseded_stake_versions(db).await {
+            Ok(superseded) => {
+                let dropped = self.drop_stale_seeds(&superseded);
+                tracing::info!(target: "non_circulating", "dropped {} stale stake seeds out of {} superseded stake versions in {:.1} secs", dropped, superseded.len(), started.elapsed().as_secs_f64());
+            }
+            Err(e) => {
+                tracing::error!(target: "non_circulating", "failed to read the superseded stake versions, membership stays bootstrapping: {:?}", e);
+                return;
+            }
+        }
         if self.finish_bootstrap() {
             persist_members(db, self, BOOTSTRAP_TIMEOUT).await;
         }
@@ -57,6 +72,31 @@ impl NonCirculatingTracker {
             persist_members(db, self, query_timeout).await;
         }
     }
+}
+
+/// Timeout for the superseded stake versions read, one scan of `accounts_to_delete`.
+const SUPERSEDED_READ_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// Every stake-owned snapshot version that has a newer version of its pubkey: the
+/// `accounts_to_delete` table the snapshot cleanup builds. A seed at one of them is stale.
+async fn superseded_stake_versions(
+    db: &DatabaseConnection,
+) -> Result<Vec<(Pubkey, u64)>, anyhow::Error> {
+    let query = db.query_all(Statement::from_sql_and_values(
+        DatabaseBackend::Postgres,
+        "SELECT pubkey, slot FROM accounts_to_delete WHERE owner = $1",
+        [Value::from(STAKE_PROGRAM_ID.to_bytes().to_vec())],
+    ));
+    let rows = timeout(SUPERSEDED_READ_TIMEOUT, query).await??;
+    rows.into_iter()
+        .map(|row| {
+            let pubkey: Vec<u8> = row.try_get("", "pubkey")?;
+            let slot: i64 = row.try_get("", "slot")?;
+            let pubkey = Pubkey::try_from(pubkey.as_slice())
+                .map_err(|_| anyhow::anyhow!("invalid pubkey bytes in accounts_to_delete"))?;
+            Ok((pubkey, slot as u64))
+        })
+        .collect()
 }
 
 async fn persist_members(
