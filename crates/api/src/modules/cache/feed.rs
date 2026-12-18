@@ -766,9 +766,7 @@ impl Filters {
         self.0.iter().all(|filter| match filter {
             Filter::DataSize(size) => data.len() as u64 == *size,
             Filter::Memcmp { offset, bytes } => {
-                bytes.is_empty()
-                    || data.get(*offset..offset.saturating_add(bytes.len()))
-                        == Some(bytes.as_slice())
+                data.get(*offset..offset.saturating_add(bytes.len())) == Some(bytes.as_slice())
             }
             Filter::TokenAccountState => {
                 let len = data.len();
@@ -975,13 +973,13 @@ mod tests {
         assert!(filters.matches(&[1, 2, 3, 4]));
         assert!(!filters.matches(&[1, 2, 4, 4]));
         assert!(!filters.matches(&[1, 2, 3]));
-        // A memcmp past the end never matches; an empty one always does.
+        // A memcmp past the end never matches, even an empty one, as in Agave.
         assert!(
             !Filters::compile(&[RpcFilterType::Memcmp(Memcmp::new_raw_bytes(3, vec![4, 5]))])
                 .matches(&[1, 2, 3, 4])
         );
         assert!(
-            Filters::compile(&[RpcFilterType::Memcmp(Memcmp::new_raw_bytes(9, vec![]))])
+            !Filters::compile(&[RpcFilterType::Memcmp(Memcmp::new_raw_bytes(9, vec![]))])
                 .matches(&[1])
         );
     }
