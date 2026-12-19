@@ -8,13 +8,14 @@ use sea_orm::sqlx::Row;
 use sea_orm::sqlx::{self};
 use solana_pubkey::Pubkey;
 use solana_rpc_client_api::config::RpcContextConfig;
-use solana_rpc_client_api::response::{Response as RpcResponse, RpcResponseContext};
+use solana_rpc_client_api::response::Response as RpcResponse;
 use tokio::time::timeout;
 use tracing::Instrument;
 
 use crate::error::RpcError;
 use crate::http::CloudbreakRpcState;
 use crate::methods::processed;
+use crate::methods::version::response_context;
 use crate::{db_query, metrics};
 
 #[tracing::instrument(name = "get_balance_rpc", skip_all, fields(pubkey = %pubkey))]
@@ -46,39 +47,40 @@ pub async fn get_balance(
             if let Some(min_context_slot) = config.min_context_slot
                 && blocks.slot < min_context_slot
             {
-                return Err(RpcError::MinContextSlotNotReached { context_slot: blocks.slot });
+                return Err(RpcError::MinContextSlotNotReached {
+                    context_slot: blocks.slot,
+                });
             }
             return Ok(RpcResponse {
-                context: RpcResponseContext {
-                    slot: blocks.slot,
-                    api_version: None,
-                },
+                context: response_context(blocks.slot),
                 value: lamports,
             });
         }
     }
 
-    // The slot bound is the blocks anchor, or the slot at the commitment.
-    let slot_bound = match &read.blocks {
-        Some(blocks) => blocks.anchor_slot.to_string(),
-        None => format!(
-            "(SELECT slot FROM slots WHERE commitment = {})",
-            read.commitment as i32
-        ),
-    };
+    // The slot bound is the blocks anchor, or NULL for the slot at the commitment.
+    let slot_bound = read.blocks.as_ref().map(|blocks| blocks.anchor_slot as i64);
 
     let sql_template = include_str!("../db/getBalance.sql");
-    let pubkey_hex = format!("'\\x{}'::bytea", hex::encode(pubkey.as_ref()));
-    let sql = sql_template.replace("$1", &pubkey_hex);
-    let sql = sql.replace("$2", &slot_bound);
-    let sql = db_query::add_trace_traceparent_to_query(&sql);
+    let traceparent = db_query::traceparent_comment();
+    let sql = match &traceparent {
+        Some(comment) => format!("{comment} {sql_template}"),
+        None => sql_template.to_string(),
+    };
 
     tracing::debug!(target: "get_balance_sql", "## sql: {}", sql);
+
+    // A traced query has unique text, so caching its statement would only evict others.
+    let query = sqlx::query(&sql)
+        .persistent(traceparent.is_none())
+        .bind(pubkey.to_bytes().to_vec())
+        .bind(slot_bound)
+        .bind(read.commitment as i32);
 
     let pool = state.database.get_postgres_connection_pool();
     let rows = timeout(state.queries_timeout, async {
         let span = tracing::info_span!("get_balance_db");
-        sqlx::raw_sql(&sql).fetch_all(pool).instrument(span).await
+        query.fetch_all(pool).instrument(span).await
     })
     .await
     .map_err(|_elapsed| {
@@ -117,10 +119,7 @@ pub async fn get_balance(
 
     let (Some(owner_bytes), Some(lamports)) = (owner_bytes, lamports) else {
         return Ok(RpcResponse {
-            context: RpcResponseContext {
-                slot: context_slot,
-                api_version: None,
-            },
+            context: response_context(context_slot),
             value: 0,
         });
     };
@@ -135,10 +134,7 @@ pub async fn get_balance(
     }
 
     Ok(RpcResponse {
-        context: RpcResponseContext {
-            slot: context_slot,
-            api_version: None,
-        },
+        context: response_context(context_slot),
         value: lamports as u64,
     })
 }

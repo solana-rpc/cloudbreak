@@ -83,8 +83,8 @@ pub use error::{QueryTrackerError, QueryTrackerResult};
 
 use crate::modules::store::Store;
 use crate::server::AppState;
+use cloudbreak_core::utils::secret::connect_database;
 use cloudbreak_core::{QueryTrackerServiceConfig, TryLoadConfig};
-use sea_orm::{ConnectOptions, Database};
 use std::sync::Arc;
 use tracing::info;
 
@@ -94,7 +94,7 @@ pub async fn run(config_path: &str) -> cloudbreak_core::Result<()> {
 
     stats::metrics::init();
 
-    let database = Database::connect(ConnectOptions::from(config.database.clone())).await?;
+    let database = connect_database(config.database.clone()).await?;
     let store = Store::new(database);
     let qt = config.query_tracker.clone();
 

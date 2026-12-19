@@ -3,10 +3,23 @@
  * Copyright 2025-2026 Triton One Limited. All rights reserved.
  */
 
-use sea_orm::{ConnectOptions, Database, DatabaseConnection};
 use agave_fs::FileInfo;
+use cloudbreak_core::utils::secret::connect_database;
+use cloudbreak_core::{
+    Result, SnapshotConfig,
+    modules::{
+        account_owner_map::AccountOwnerMap,
+        largest_accounts::LargestAccounts,
+        mint_cache::MintCache,
+        non_circulating::NonCirculatingTracker,
+        supply::{self, SupplyTracker},
+        token_largest_accounts::TokenLargestAccounts,
+    },
+};
+use sea_orm::DatabaseConnection;
 use solana_accounts_db::accounts_file::AccountsFile;
 use std::{
+    ops::ControlFlow,
     path::PathBuf,
     sync::{Arc, Mutex},
 };
@@ -14,16 +27,6 @@ use tokio::{sync::mpsc::Sender, task::JoinSet};
 use tokio::{task::JoinHandle, time::Instant};
 use yellowstone_grpc_proto::geyser::{
     SubscribeUpdateAccount, SubscribeUpdateAccountInfo, SubscribeUpdateBlock,
-};
-use cloudbreak_core::{
-    Result, SnapshotConfig,
-    modules::{
-        account_owner_map::AccountOwnerMap,
-        largest_accounts::LargestAccountsTracker,
-        mint_cache::MintCache,
-        non_circulating::NonCirculatingTracker,
-        supply::{self, SupplyTracker},
-    },
 };
 
 use crate::{
@@ -54,14 +57,15 @@ pub async fn run(
     metrics_registry: Option<prometheus::Registry>,
     buffer_size: Option<Arc<Mutex<usize>>>,
     accounts_owner_map: AccountOwnerMap,
-    largest_accounts: LargestAccountsTracker,
     non_circulating: NonCirculatingTracker,
     supply_tracker: SupplyTracker,
     mint_cache: MintCache,
+    token_largest_accounts: TokenLargestAccounts,
+    largest_accounts: LargestAccounts,
 ) -> Result<()> {
     let start_time = Instant::now();
 
-    let database = Database::connect(ConnectOptions::from(config.database.clone())).await?;
+    let database = connect_database(config.database.clone()).await?;
 
     metrics::register_metrics(metrics_registry)?;
 
@@ -85,7 +89,6 @@ pub async fn run(
         &database,
         config.clone(),
         accounts_owner_map.clone(),
-        largest_accounts.clone(),
         non_circulating.clone(),
         supply_tracker.clone(),
         mint_cache.clone(),
@@ -100,7 +103,6 @@ pub async fn run(
             &database,
             config.clone(),
             accounts_owner_map.clone(),
-            largest_accounts.clone(),
             non_circulating.clone(),
             supply_tracker.clone(),
             mint_cache.clone(),
@@ -126,12 +128,18 @@ pub async fn run(
     db_queries::clean_up_duplicated_accounts(&database).await?;
     db_queries::clean_up_closed_accounts(&database).await?;
     db_queries::create_database_indexes(&database, &config.pg_indexes).await?;
-
-    // Membership flips first: GLA seeds its class sentinels from it, and every
-    // supply commit reads its running sum.
-    non_circulating.finish_bootstrap_and_persist(&database).await;
+    token_largest_accounts
+        .indexer()
+        .create_index(&database, "snapshot_accounts")
+        .await?;
     largest_accounts
-        .finish_bootstrap_and_persist(&database, &non_circulating)
+        .indexer()
+        .create_index(&database, "snapshot_accounts")
+        .await?;
+
+    // Membership flips first: every supply commit reads its running sum.
+    non_circulating
+        .finish_bootstrap_and_persist(&database)
         .await;
     supply::bootstrap::finish_bootstrap(&database, &supply_tracker).await;
     // Writes the mints not written yet and sets `last_db_slot`; the API loads `mints` after it.
@@ -153,7 +161,6 @@ fn download_and_process_snapshot(
     database: &DatabaseConnection,
     config: SnapshotConfig,
     accounts_owner_map: AccountOwnerMap,
-    largest_accounts: LargestAccountsTracker,
     non_circulating: NonCirculatingTracker,
     supply_tracker: SupplyTracker,
     mint_cache: MintCache,
@@ -179,7 +186,6 @@ fn download_and_process_snapshot(
             snapshot_type,
             config,
             accounts_owner_map,
-            largest_accounts,
             non_circulating,
             supply_tracker,
             mint_cache,
@@ -198,7 +204,6 @@ async fn process_downloaded_snapshot(
     _snapshot_type: SnapshotType,
     config: SnapshotConfig,
     accounts_owner_map: AccountOwnerMap,
-    largest_accounts: LargestAccountsTracker,
     non_circulating: NonCirculatingTracker,
     supply_tracker: SupplyTracker,
     mint_cache: MintCache,
@@ -256,8 +261,6 @@ async fn process_downloaded_snapshot(
 
     for AccountFileData {
         path,
-        // 4.2's AccountsFile derives the storage length from file metadata.
-        size: _,
         slot: account_file_slot,
         write_version,
     } in solana_snapshot
@@ -294,13 +297,12 @@ async fn process_downloaded_snapshot(
             insert_into_temp_snapshot_account_versions_tx.clone();
 
         let accounts_owner_map = accounts_owner_map.clone();
-        let largest_accounts = largest_accounts.clone();
         let non_circulating = non_circulating.clone();
         let mint_cache = mint_cache.clone();
 
         account_file_workers.spawn(async move {
             let start_time = Instant::now();
-            let accounts = AccountsFile::new_for_startup(FileInfo::new_from_path(path)?)?;
+            let accounts = AccountsFile::open_append_vec(FileInfo::new_from_path(path)?)?;
 
             let elapsed = start_time.elapsed().as_micros();
             *total_accounts_files_opening_time_micros
@@ -310,12 +312,12 @@ async fn process_downloaded_snapshot(
             let mut all_accounts_chunks = Vec::new();
             let mut current_accounts_chunk = Vec::new();
             let mut snapshot_account_versions = Vec::new();
-            let mut largest_seed = largest_accounts.new_seed();
 
             // Collect all account offsets first
             let mut offsets = Vec::new();
             accounts.scan_accounts_without_data(|offset, _| {
                 offsets.push(offset);
+                ControlFlow::Continue(())
             })?;
 
             // Fetch full account data for each offset
@@ -328,17 +330,6 @@ async fn process_downloaded_snapshot(
                         slot: account_file_slot,
                         owner: account.owner.to_bytes().to_vec(),
                     });
-
-                    if let Some(seed) = largest_seed.as_mut() {
-                        seed.observe_snapshot_account(
-                            *account.pubkey(),
-                            account.owner,
-                            account.lamports,
-                            account.data,
-                            account_file_slot,
-                            write_version,
-                        );
-                    }
 
                     // Seeds the stake map, the pinned accounts and the clock.
                     // No-op unless a class-aware feature is on.
@@ -385,6 +376,7 @@ async fn process_downloaded_snapshot(
                             data: account.data.to_vec(),
                             write_version,
                             txn_signature: None,
+                            txn_index: None,
                         }),
                         slot: account_file_slot,
                         is_startup: true,
@@ -398,7 +390,7 @@ async fn process_downloaded_snapshot(
                     }
 
                     *accounts_count.lock().unwrap() += 1;
-                });
+                })?;
             }
             if !current_accounts_chunk.is_empty() {
                 all_accounts_chunks.push(current_accounts_chunk);
@@ -415,10 +407,6 @@ async fn process_downloaded_snapshot(
                 }
 
                 db_queries::upsert_accounts_batched(&database, chunk).await?;
-            }
-
-            if let Some(seed) = largest_seed {
-                largest_accounts.merge_seed(seed);
             }
 
             // Send the closed accounts to the insert_into_temp_snapshot_account_versions_tx channel
@@ -559,8 +547,6 @@ pub async fn process_downloaded_snapshot_with_gap_filling(
 
     for AccountFileData {
         path,
-        // 4.2's AccountsFile derives the storage length from file metadata.
-        size: _,
         slot: account_file_slot,
         write_version,
     } in solana_snapshot
@@ -595,7 +581,7 @@ pub async fn process_downloaded_snapshot_with_gap_filling(
 
         let block_sender = block_sender.clone();
         account_file_workers.spawn(async move {
-            let accounts = AccountsFile::new_for_startup(FileInfo::new_from_path(path)?)?;
+            let accounts = AccountsFile::open_append_vec(FileInfo::new_from_path(path)?)?;
 
             let mut accounts_for_slot = Vec::new();
 
@@ -603,6 +589,7 @@ pub async fn process_downloaded_snapshot_with_gap_filling(
             let mut offsets = Vec::new();
             accounts.scan_accounts_without_data(|offset, _| {
                 offsets.push(offset);
+                ControlFlow::Continue(())
             })?;
 
             // Fetch full account data for each offset
@@ -626,12 +613,13 @@ pub async fn process_downloaded_snapshot_with_gap_filling(
                         data: account.data.to_vec(),
                         write_version,
                         txn_signature: None,
+                        txn_index: None,
                     };
 
                     accounts_for_slot.push(account_update);
 
                     *accounts_count.lock().unwrap() += 1;
-                });
+                })?;
             }
 
             let accounts_for_slot_len = accounts_for_slot.len();
@@ -651,6 +639,8 @@ pub async fn process_downloaded_snapshot_with_gap_filling(
                     updated_account_count: accounts_for_slot_len as u64,
                     entries_count: 0,
                     entries: Vec::new(),
+                    // Repaired blocks have no bank, and nothing reads `bank_id`.
+                    bank_id: 0,
                 })
                 .await?;
 

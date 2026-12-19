@@ -1,0 +1,39 @@
+name: PR title
+
+# Squash merge makes the PR title the commit on main, and the changelog reads it.
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+
+permissions:
+  pull-requests: read
+
+jobs:
+  pr-title:
+    name: PR title
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: step-security/harden-runner@v2.23.0
+        with:
+          egress-policy: audit
+      - uses: amannn/action-semantic-pull-request@v6.1.4
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          requireScope: true
+          scopes: |
+            api
+            index
+            core
+            snapshot
+            migration
+            query-tracker
+            dbtools
+            entity
+            integration-tests
+            deps
+            ci
+            docs
+            release
+            workspace

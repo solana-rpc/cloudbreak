@@ -3,18 +3,20 @@
  * Copyright 2025-2026 Triton One Limited. All rights reserved.
  */
 
+use cloudbreak_core::utils::secret::connect_database;
 use cloudbreak_core::{
     EnvironmentInfo, IndexConfig, Result as CloudbreakResult, TryLoadConfig,
     modules::{
         account_owner_map::AccountOwnerMap,
         grpc::subscribe_grpc_with_reconnection,
-        largest_accounts::{self, LargestAccountsTracker},
+        largest_accounts::LargestAccounts,
         mint_cache::MintCache,
         non_circulating::NonCirculatingTracker,
         supply::{self, SupplyTracker},
+        token_largest_accounts::TokenLargestAccounts,
     },
 };
-use sea_orm::{ConnectOptions, Database, DatabaseConnection};
+use sea_orm::{ConnectOptions, DatabaseConnection};
 use std::{
     sync::{Arc, Mutex, atomic::AtomicBool},
     time::Duration,
@@ -56,11 +58,14 @@ pub struct IndexerState {
     pub finalize_slot_buffer_size: Arc<Mutex<usize>>,
     /// Used to track the accounts owner
     pub accounts_owner_map: AccountOwnerMap,
-    pub largest_accounts: LargestAccountsTracker,
     pub non_circulating: NonCirculatingTracker,
     pub supply_tracker: SupplyTracker,
     /// Keeps the `mints` table for the API mint cache. No-op without `[mint-cache]`.
     pub mint_cache: MintCache,
+    /// Creates the getTokenLargestAccounts indexes. No-op without `[token-largest-accounts]`.
+    pub token_largest_accounts: TokenLargestAccounts,
+    /// Creates the getLargestAccounts indexes. No-op without `[largest-accounts]`.
+    pub largest_accounts: LargestAccounts,
 }
 
 pub async fn run(config: &str) -> CloudbreakResult<()> {
@@ -80,7 +85,7 @@ pub async fn run(config: &str) -> CloudbreakResult<()> {
         pg_opts.options([("statement_timeout", &server_side_timeout)])
     });
 
-    let db = Database::connect(connect_options)
+    let db = connect_database(connect_options)
         .await
         .expect("Failed to connect to database");
 
@@ -88,7 +93,7 @@ pub async fn run(config: &str) -> CloudbreakResult<()> {
         .await
         .expect("Failed to upsert indexer filter");
 
-    // Buffer layer that allows to keep track of falling behind ocurrences (and help recovering from them)
+    // Buffer layer that allows to keep track of falling behind occurrences (and help recovering from them)
     let (buffer_channel_tx, buffer_channel_rx) =
         tokio::sync::mpsc::channel(config.grpc.sources_channel_size);
 
@@ -101,10 +106,6 @@ pub async fn run(config: &str) -> CloudbreakResult<()> {
     } else {
         AccountOwnerMap::default()
     };
-
-    // Validates prerequisites and clears stale largest_accounts rows. Disabled
-    // tracker when neither largest-accounts section is enabled.
-    let largest_accounts = LargestAccountsTracker::from_config(&db, &config).await;
 
     // The non-circulating tracker keeps the stake map and the membership set
     // behind the getLargestAccounts class filter and the getSupply figures.
@@ -124,6 +125,25 @@ pub async fn run(config: &str) -> CloudbreakResult<()> {
     if let Some(vote_accounts) = &config.vote_accounts {
         vote_accounts.check_required_indexer_modules(&config)?;
     }
+    // getTokenLargestAccounts and getLargestAccounts read their own indexes. On a fresh database
+    // `accounts` is still empty here; the snapshot load indexes `snapshot_accounts`.
+    if let Some(token_largest_accounts) = &config.token_largest_accounts {
+        token_largest_accounts.check_required_indexer_modules(&config)?;
+    }
+    if let Some(largest_accounts) = &config.largest_accounts {
+        largest_accounts.check_required_indexer_modules(&config)?;
+    }
+    let token_largest_accounts =
+        TokenLargestAccounts::from_indexer_config(config.token_largest_accounts.as_ref());
+    let largest_accounts = LargestAccounts::from_indexer_config(config.largest_accounts.as_ref());
+    token_largest_accounts
+        .indexer()
+        .create_index(&db, "accounts")
+        .await?;
+    largest_accounts
+        .indexer()
+        .create_index(&db, "accounts")
+        .await?;
     let mint_cache = MintCache::from_indexer_config(config.mint_cache.as_ref());
 
     // Service health is tracked as a set of reasons (Startup is set until the startup snapshot is
@@ -133,9 +153,7 @@ pub async fn run(config: &str) -> CloudbreakResult<()> {
     let updated_accounts_during_startup =
         UpdatedAccountsDuringStartup::new(snapshot_processing_state.clone(), health.clone());
 
-    let (prune_slot_tx, prune_slot_rx) = tokio::sync::watch::channel(0u64);
-    // No-op when neither largest-accounts section is enabled.
-    largest_accounts::spawn_largest_accounts_pruner(db.clone(), config.clone(), prune_slot_rx);
+    let (prune_slot_tx, _) = tokio::sync::watch::channel(0u64);
 
     // The cache sweeper wakes on each finalize-slot change and evicts stale
     // unpinned entries off the block path. No-op when supply is disabled.
@@ -146,7 +164,10 @@ pub async fn run(config: &str) -> CloudbreakResult<()> {
     );
 
     // The finalize worker hands each slot's cleanup keys here and returns.
-    let cleanup = modules::cleanup::CleanupHandle::new(config.cleanup_interval_slots);
+    let cleanup = modules::cleanup::CleanupHandle::new(
+        config.cleanup_interval_slots,
+        config.cleanup_delay_slots,
+    );
     modules::cleanup::spawn_cleanup_drainer(
         cleanup.clone(),
         Arc::new(db.clone()),
@@ -176,10 +197,11 @@ pub async fn run(config: &str) -> CloudbreakResult<()> {
         updated_accounts_during_startup,
         finalize_slot_buffer_size: finalize_slot_buffer_size.clone(),
         accounts_owner_map,
-        largest_accounts,
         non_circulating,
         supply_tracker,
         mint_cache,
+        token_largest_accounts,
+        largest_accounts,
     };
 
     // Used for the hash-checker to signal the main loop to stop
@@ -330,7 +352,8 @@ pub async fn process_update(
         Some(UpdateOneof::Block(block)) => {
             // Confirm slot continuity from the block chain (parent_slot/parent_blockhash). On a
             // confirmed gap this pauses finalization and queues the range for repair.
-            indexer_state
+            let slot = block.slot;
+            let Some(late_gap_slot) = indexer_state
                 .self_healing_state
                 .check_slot_gap(
                     block.slot,
@@ -338,14 +361,28 @@ pub async fn process_update(
                     block.parent_slot,
                     &block.parent_blockhash,
                 )
-                .await;
+                .await
+            else {
+                return;
+            };
 
             modules::save_block::save_block(block, db, config.clone(), indexer_state.clone()).await;
+
+            if late_gap_slot {
+                indexer_state
+                    .self_healing_state
+                    .resume_after_late_block(slot)
+                    .await;
+            }
         }
         Some(UpdateOneof::Slot(slot_update)) => {
             let slot = slot_update.slot;
             let Ok(commitment) = SlotStatus::try_from(slot_update.status) else {
-                tracing::error!("Unknown slot status {} for slot {}", slot_update.status, slot);
+                tracing::error!(
+                    "Unknown slot status {} for slot {}",
+                    slot_update.status,
+                    slot
+                );
                 return;
             };
 

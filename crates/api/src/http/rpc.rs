@@ -5,6 +5,7 @@
 
 use bytes::Bytes;
 use cloudbreak_core::modules::rpc_filter_type::RpcProgramAccountsConfig;
+use futures::FutureExt;
 use http_body_util::combinators::UnsyncBoxBody;
 use hyper::body::Incoming;
 use hyper::{Request, StatusCode};
@@ -14,6 +15,7 @@ use solana_rpc_client_api::config::{
     RpcAccountInfoConfig, RpcContextConfig, RpcSimulateTransactionConfig, RpcSupplyConfig,
 };
 use std::io;
+use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use tokio::time::Instant;
 
@@ -24,6 +26,7 @@ use crate::http::streaming::gpa_streaming_response_body;
 use crate::http::{
     JsonRpcRequest, JsonRpcResponse, RequestContext, RpcRequestPayload, extract_optional_param,
     extract_param, http_status_for_error, make_error_response, make_rpc_error_response,
+    require_params,
 };
 use crate::methods::get_token_accounts_by_owner::TokenAccountsFilter;
 use crate::methods::slot::RpcGetSlotConfig;
@@ -55,7 +58,9 @@ pub async fn handle_rpc_request(
     };
 
     match payload {
-        RpcRequestPayload::Single(req) => process_single_request(req, &state, ctx, false).await,
+        RpcRequestPayload::Single(req) => {
+            process_single_request_catching(req, &state, ctx, false).await
+        }
         RpcRequestPayload::Batch(requests) => process_batch(requests, state, ctx).await,
     }
 }
@@ -79,15 +84,22 @@ async fn process_batch(
         let state = state.clone();
         let ctx = ctx.clone();
         let sem = semaphore.clone();
-        handles.push(tokio::spawn(async move {
-            let _permit = sem.acquire().await.unwrap();
-            process_single_request(req, &state, &ctx, true).await
-        }));
+        let id = req.id.clone();
+        handles.push((
+            id,
+            tokio::spawn(async move {
+                let _permit = sem.acquire().await.unwrap();
+                process_single_request_catching(req, &state, &ctx, true).await
+            }),
+        ));
     }
 
     let mut all_results = Vec::with_capacity(batch_size);
-    for handle in handles {
-        all_results.push(handle.await.unwrap());
+    for (id, handle) in handles {
+        all_results.push(handle.await.unwrap_or_else(|e| {
+            tracing::error!(target: "api_request_errors_count", "batch entry task failed: {e}");
+            make_rpc_error_response(id, &RpcError::InternalError)
+        }));
     }
 
     let responses: Vec<serde_json::Value> = all_results
@@ -107,6 +119,29 @@ async fn process_batch(
         status: StatusCode::OK,
         body: ResponseBody::Buffered(body),
     }
+}
+
+/// Runs one request and turns a panic into a -32603 response for its id.
+async fn process_single_request_catching(
+    rpc_request: JsonRpcRequest,
+    state: &Arc<CloudbreakRpcState>,
+    ctx: &Arc<RequestContext>,
+    in_batch: bool,
+) -> HttpHandlerResponse {
+    let id = rpc_request.id.clone();
+    let method = rpc_request.method.clone();
+    AssertUnwindSafe(process_single_request(rpc_request, state, ctx, in_batch))
+        .catch_unwind()
+        .await
+        .unwrap_or_else(|panic| {
+            let reason = panic
+                .downcast_ref::<&str>()
+                .copied()
+                .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
+                .unwrap_or("non-string panic payload");
+            tracing::error!(target: "api_request_errors_count", "{method} panicked: {reason}");
+            make_rpc_error_response(id, &RpcError::InternalError)
+        })
 }
 
 /// Note: `in_batch` param, will make the streamed response to be buffered
@@ -182,15 +217,19 @@ async fn process_single_request(
                 Err(e) => return make_error_response(id, -32602, e),
             };
             let config: Option<RpcAccountInfoConfig> =
-                extract_param(&rpc_request.params, 1).ok().flatten();
+                match extract_optional_param(&rpc_request.params, 1) {
+                    Ok(c) => c,
+                    Err(e) => return make_error_response(id, -32602, e),
+                };
 
             let result = methods::get_account_info::get_account_info(state, pubkey, config).await;
 
-            let status_label = if result.is_ok() {
-                "success"
-            } else {
-                tracing::error!(target: "api_request_errors_count", "getAccountInfo error: {:?}", result.as_ref().unwrap_err());
-                "error"
+            let status_label = match result.as_ref() {
+                Ok(_) => "success",
+                Err(err) => {
+                    tracing::error!(target: "api_request_errors_count", "getAccountInfo error: {:?}", err);
+                    "error"
+                }
             };
             metrics::CLOUDBREAK_API_REQUESTS_TOTAL
                 .with_label_values(&["gAI", status_label])
@@ -216,11 +255,12 @@ async fn process_single_request(
 
             let result = methods::get_balance::get_balance(state, pubkey, config).await;
 
-            let status_label = if result.is_ok() {
-                "success"
-            } else {
-                tracing::error!(target: "api_request_errors_count", "getBalance error: {:?}", result.as_ref().unwrap_err());
-                "error"
+            let status_label = match result.as_ref() {
+                Ok(_) => "success",
+                Err(err) => {
+                    tracing::error!(target: "api_request_errors_count", "getBalance error: {:?}", err);
+                    "error"
+                }
             };
             metrics::CLOUDBREAK_API_REQUESTS_TOTAL
                 .with_label_values(&["getBalance", status_label])
@@ -245,20 +285,24 @@ async fn process_single_request(
                 Err(e) => return make_error_response(id, -32602, e),
             };
             let config: Option<RpcAccountInfoConfig> =
-                extract_param(&rpc_request.params, 1).ok().flatten();
+                match extract_optional_param(&rpc_request.params, 1) {
+                    Ok(c) => c,
+                    Err(e) => return make_error_response(id, -32602, e),
+                };
 
             let result =
                 methods::get_multiple_accounts::get_multiple_accounts(state, pubkeys, config).await;
 
-            let status_label = if result.is_ok() {
-                "success"
-            } else {
-                tracing::error!(
-                    target: "api_request_errors_count",
-                    "getMultipleAccounts error: {:?}",
-                    result.as_ref().unwrap_err()
-                );
-                "error"
+            let status_label = match result.as_ref() {
+                Ok(_) => "success",
+                Err(err) => {
+                    tracing::error!(
+                        target: "api_request_errors_count",
+                        "getMultipleAccounts error: {:?}",
+                        err
+                    );
+                    "error"
+                }
             };
             metrics::CLOUDBREAK_API_REQUESTS_TOTAL
                 .with_label_values(&["getMultipleAccounts", status_label])
@@ -405,15 +449,16 @@ async fn process_single_request(
             )
             .await;
 
-            let status_label = if result.is_ok() {
-                "success"
-            } else {
-                tracing::error!(
-                    target: "api_request_errors_count",
-                    "getTokenAccountBalance error: {:?}",
-                    result.as_ref().unwrap_err()
-                );
-                "error"
+            let status_label = match result.as_ref() {
+                Ok(_) => "success",
+                Err(err) => {
+                    tracing::error!(
+                        target: "api_request_errors_count",
+                        "getTokenAccountBalance error: {:?}",
+                        err
+                    );
+                    "error"
+                }
             };
             metrics::CLOUDBREAK_API_REQUESTS_TOTAL
                 .with_label_values(&["getTokenAccountBalance", status_label])
@@ -444,15 +489,16 @@ async fn process_single_request(
             let result =
                 methods::get_token_supply::get_token_supply(state, pubkey, commitment).await;
 
-            let status_label = if result.is_ok() {
-                "success"
-            } else {
-                tracing::error!(
-                    target: "api_request_errors_count",
-                    "getTokenSupply error: {:?}",
-                    result.as_ref().unwrap_err()
-                );
-                "error"
+            let status_label = match result.as_ref() {
+                Ok(_) => "success",
+                Err(err) => {
+                    tracing::error!(
+                        target: "api_request_errors_count",
+                        "getTokenSupply error: {:?}",
+                        err
+                    );
+                    "error"
+                }
             };
             metrics::CLOUDBREAK_API_REQUESTS_TOTAL
                 .with_label_values(&["getTokenSupply", status_label])
@@ -471,7 +517,7 @@ async fn process_single_request(
         }
         "getLargestAccounts" => {
             // Disabled method: clean JSON-RPC "Method not found".
-            if !state.largest_accounts.enabled {
+            if !state.largest_accounts.api().is_enabled() {
                 return make_rpc_error_response(id, &RpcError::MethodNotFound);
             }
 
@@ -513,7 +559,7 @@ async fn process_single_request(
         }
         "getTokenLargestAccounts" => {
             // Disabled method: clean JSON-RPC "Method not found".
-            if !state.token_largest_accounts.enabled {
+            if !state.token_largest_accounts.api().is_enabled() {
                 return make_rpc_error_response(id, &RpcError::MethodNotFound);
             }
 
@@ -524,22 +570,26 @@ async fn process_single_request(
                 Err(e) => return make_error_response(id, -32602, e),
             };
             let commitment: Option<CommitmentConfig> =
-                extract_param(&rpc_request.params, 1).ok().flatten();
+                match extract_optional_param(&rpc_request.params, 1) {
+                    Ok(commitment) => commitment,
+                    Err(e) => return make_error_response(id, -32602, e),
+                };
 
             let result = methods::get_token_largest_accounts::get_token_largest_accounts(
                 state, pubkey, commitment,
             )
             .await;
 
-            let status_label = if result.is_ok() {
-                "success"
-            } else {
-                tracing::error!(
-                    target: "api_request_errors_count",
-                    "getTokenLargestAccounts error: {:?}",
-                    result.as_ref().unwrap_err()
-                );
-                "error"
+            let status_label = match result.as_ref() {
+                Ok(_) => "success",
+                Err(err) => {
+                    tracing::error!(
+                        target: "api_request_errors_count",
+                        "getTokenLargestAccounts error: {:?}",
+                        err
+                    );
+                    "error"
+                }
             };
             metrics::CLOUDBREAK_API_REQUESTS_TOTAL
                 .with_label_values(&["getTokenLargestAccounts", status_label])
@@ -559,6 +609,9 @@ async fn process_single_request(
         "getTokenAccountsByOwner" => {
             let gpa_global_start_time = Instant::now();
 
+            if let Err(e) = require_params(&rpc_request.params, 2) {
+                return make_error_response(id, -32602, e);
+            }
             let owner: String = match extract_param(&rpc_request.params, 0) {
                 Ok(o) => o,
                 Err(e) => return make_error_response(id, -32602, e),
@@ -615,6 +668,9 @@ async fn process_single_request(
         "getTokenAccountsByDelegate" => {
             let gpa_global_start_time = Instant::now();
 
+            if let Err(e) = require_params(&rpc_request.params, 2) {
+                return make_error_response(id, -32602, e);
+            }
             let delegate: String = match extract_param(&rpc_request.params, 0) {
                 Ok(d) => d,
                 Err(e) => return make_error_response(id, -32602, e),
@@ -669,7 +725,10 @@ async fn process_single_request(
             }
         }
         _ => {
-            let reason = if matches!(method, "getVoteAccounts" | "simulateTransaction" | "getSupply") {
+            let reason = if matches!(
+                method,
+                "getVoteAccounts" | "simulateTransaction" | "getSupply"
+            ) {
                 "not enabled on this node"
             } else {
                 "unknown method"
@@ -708,15 +767,16 @@ async fn json_serialize_response<T: Serialize + Send + 'static>(
         Err(e) => http_status_for_error(e),
     };
 
+    let error_id = id.clone();
     let res = match result {
         Ok(value) => tokio::task::spawn_blocking(move || {
             let response = JsonRpcResponse::success(id, value);
             serde_json::to_vec(&response)
         })
         .await
-        .unwrap_or_else(|_| {
-            tracing::error!("Failed to join handle for json_serialize_response");
-            Ok(vec![])
+        .unwrap_or_else(|e| {
+            tracing::error!("Failed to join handle for json_serialize_response: {e}");
+            Err(serde::ser::Error::custom("serialization task failed"))
         }),
         Err(e) => {
             let response = JsonRpcResponse::<()>::from_rpc_error(id, &e);
@@ -724,12 +784,19 @@ async fn json_serialize_response<T: Serialize + Send + 'static>(
         }
     };
 
-    let bytes = res.unwrap_or_else(|_| {
-        tracing::error!("Failed to json_serialize_response");
-        vec![]
-    });
-
-    (bytes, status)
+    match res {
+        Ok(bytes) => (bytes, status),
+        Err(e) => {
+            // Never answer 200 with an empty body: send -32603 for this id instead.
+            tracing::error!("Failed to json_serialize_response: {e}");
+            let response =
+                JsonRpcResponse::<()>::from_rpc_error(error_id, &RpcError::InternalError);
+            (
+                serde_json::to_vec(&response).unwrap_or_default(),
+                StatusCode::OK,
+            )
+        }
+    }
 }
 
 async fn gpa_streamed_to_buffered(

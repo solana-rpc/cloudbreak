@@ -89,7 +89,7 @@ pub struct SlotFinalizer {
     config: IndexConfig,
     updated_accounts_during_startup: UpdatedAccountsDuringStartup,
     health: ServiceHealth,
-    /// Latest finalized slot, watched by the largest-accounts pruner task.
+    /// Latest finalized slot, watched by the supply cache sweeper.
     prune_slot_tx: watch::Sender<u64>,
     /// Queue the slot's cleanup keys go to. The worker never waits on its drainer.
     cleanup: CleanupHandle,
@@ -183,7 +183,7 @@ impl SlotFinalizer {
         loop {
             {
                 let mut inner = self.inner.lock().expect("Failed to lock finalizer");
-                // If queue lenght < bound, insert and return immediately. Else wait for space to be available.
+                // If queue length < bound, insert and return immediately. Else wait for space to be available.
                 if inner.pending.len() < self.bound {
                     inner.pending.insert(slot);
                     let len = inner.pending.len();

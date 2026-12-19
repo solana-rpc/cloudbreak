@@ -9,7 +9,7 @@
 use std::fmt;
 
 use cloudbreak_core::modules::rpc_filter_type::{Memcmp, RpcFilterType, RpcProgramAccountsConfig};
-use sea_orm::sqlx::{self, Row};
+use sea_orm::sqlx::{self, Executor, Row};
 use serde::Deserialize;
 use serde::de::{self, Deserializer, Visitor};
 use solana_commitment_config::CommitmentLevel;
@@ -137,16 +137,18 @@ pub(crate) async fn read_mint(
         .map(|c| resolve_commitment(c.commitment, state.processed_commitment))
         .transpose()?
         .unwrap_or(CommitmentLevel::Finalized);
-    let (slot, _) = state.latest_slot_and_block_time(commitment).await?;
+    // Acquire before the bound is read: no await then falls between the bound and the query.
+    let mut conn = state.acquire().await?;
+    let (slot, _) = state
+        .latest_slot_and_block_time_on(commitment, &mut conn)
+        .await?;
 
     let sql = include_str!("../db/getMintData.sql")
         .replace("$1", &bytea_literal(mint))
         .replace("$2", &slot.to_string());
-    let pool = state.database.get_postgres_connection_pool();
     let rows = timeout(
         state.queries_timeout,
-        sqlx::raw_sql(&sql)
-            .fetch_all(pool)
+        conn.fetch_all(sqlx::raw_sql(&sql))
             .instrument(tracing::info_span!("mint_db")),
     )
     .await

@@ -1,0 +1,31 @@
+name: stale PRs
+
+# Marks PRs stale after 60 days without activity and closes them 7 days later. Issues are never marked.
+on:
+  schedule:
+    - cron: "41 5 * * *"
+
+permissions: {}
+
+jobs:
+  stale:
+    name: stale
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      pull-requests: write
+      issues: write
+    steps:
+      - uses: step-security/harden-runner@v2.23.0
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            api.github.com:443
+      - uses: actions/stale@v11.0.0
+        with:
+          days-before-issue-stale: -1
+          days-before-issue-close: -1
+          days-before-pr-stale: 60
+          days-before-pr-close: 7
+          stale-pr-message: "This PR has had no activity for 60 days. It closes in 7 days unless someone comments or pushes."
+          close-pr-message: "Closed after 67 days without activity. Reopen it when you pick it up again."

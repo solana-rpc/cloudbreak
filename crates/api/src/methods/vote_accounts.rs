@@ -211,7 +211,7 @@ fn build_status(
             .map(|v| v.lockout.slot())
             .unwrap_or(0);
         let root_slot = vote_state.root_slot.unwrap_or(0);
-        let commission = (vote_state.inflation_rewards_commission_bps / 100) as u8;
+        let commission = commission_from_bps(vote_state.inflation_rewards_commission_bps);
 
         let epoch_credits = vote_state
             .epoch_credits
@@ -247,4 +247,21 @@ fn build_status(
     }
 
     (current, delinquent)
+}
+
+/// Whole-percent commission from basis points, as Agave: `bps.div_ceil(100).min(255)`.
+fn commission_from_bps(bps: u16) -> u8 {
+    bps.div_ceil(100).min(u16::from(u8::MAX)) as u8
+}
+
+#[cfg(test)]
+mod commission_tests {
+    use super::commission_from_bps;
+
+    #[test]
+    fn rounds_up_and_clamps_like_agave() {
+        for (bps, want) in [(0, 0), (500, 5), (550, 6), (10_000, 100), (u16::MAX, 255)] {
+            assert_eq!(commission_from_bps(bps), want, "bps {bps}");
+        }
+    }
 }

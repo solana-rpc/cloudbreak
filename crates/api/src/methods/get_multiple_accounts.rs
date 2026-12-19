@@ -9,11 +9,12 @@ use solana_account_decoder::{UiAccountEncoding, encode_ui_account};
 use solana_account_decoder_client_types::UiAccount;
 use solana_pubkey::Pubkey;
 use solana_rpc_client_api::config::RpcAccountInfoConfig;
-use solana_rpc_client_api::response::{Response as RpcResponse, RpcResponseContext};
+use solana_rpc_client_api::response::Response as RpcResponse;
 
 use crate::error::RpcError;
 use crate::http::CloudbreakRpcState;
 use crate::methods::processed;
+use crate::methods::version::response_context;
 use crate::metrics;
 use crate::utils::encoding::check_account_data_len_for_encoding;
 use cloudbreak_core::utils::token::{MintState, is_token_program};
@@ -44,23 +45,30 @@ pub async fn get_multiple_accounts(
         })
         .collect::<Result<Vec<_>, _>>()?;
 
+    let mut conn: processed::Conn = None;
+    // Acquire before the bound is read: no await then falls between the bound and the query.
+    // An empty list reads no rows, so it takes no connection.
+    if !parsed_pubkeys.is_empty() {
+        processed::connection(state, &mut conn).await?;
+    }
     let read = processed::read(state, config.commitment, "getMultipleAccounts")?;
 
-    let (latest_slot, block_time) = read.slot_and_block_time(state).await?;
+    let (latest_slot, block_time) = read
+        .slot_and_block_time(state, (!parsed_pubkeys.is_empty()).then_some(&mut conn))
+        .await?;
 
     if let Some(min_context_slot) = config.min_context_slot
         && latest_slot < min_context_slot
     {
-        return Err(RpcError::MinContextSlotNotReached { context_slot: latest_slot });
+        return Err(RpcError::MinContextSlotNotReached {
+            context_slot: latest_slot,
+        });
     }
 
     // Short-circuit for an empty input list, return `value: []` without touching the DB.
     if parsed_pubkeys.is_empty() {
         return Ok(RpcResponse {
-            context: RpcResponseContext {
-                slot: latest_slot,
-                api_version: None,
-            },
+            context: response_context(latest_slot),
             value: vec![],
         });
     }
@@ -79,6 +87,7 @@ pub async fn get_multiple_accounts(
     // (or its latest version is closed).
     let accounts = processed::read_accounts(
         state,
+        &mut conn,
         &read,
         &parsed_pubkeys,
         sql_template,
@@ -98,16 +107,12 @@ pub async fn get_multiple_accounts(
 
         let owner = account.owner;
 
-        // Per-position indexer-filter check: if the owner is excluded, we return None at that position and log a tracing error.
+        // An owner this node does not index fails the request, as in getAccountInfo; null would mean "no account".
         if !state.indexer_filter.is_program_selected(&owner) {
-            tracing::error!(
-                target: "gma_indexer_filter",
-                pubkey = %pubkey,
-                owner = %owner,
-                "getMultipleAccounts: skipping account because owner is excluded by the current indexer filter"
-            );
-            result.push(None);
-            continue;
+            return Err(RpcError::AccountOwnerExcluded {
+                pubkey: pubkey.to_string(),
+                owner: owner.to_string(),
+            });
         }
 
         let additional_mint_data: Option<AccountAdditionalDataV3> =
@@ -124,6 +129,8 @@ pub async fn get_multiple_accounts(
                 None
             };
 
+        // Keeps the stored rent_epoch; `new_with_shared_data` forcing u64::MAX.
+        #[allow(deprecated)]
         let account_shared_data = AccountSharedData::create_from_existing_shared_data(
             account.lamports,
             account.data.clone(),
@@ -146,10 +153,7 @@ pub async fn get_multiple_accounts(
     }
 
     Ok(RpcResponse {
-        context: RpcResponseContext {
-            slot: latest_slot,
-            api_version: None,
-        },
+        context: response_context(latest_slot),
         value: result,
     })
 }

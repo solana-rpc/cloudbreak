@@ -1,0 +1,29 @@
+name: tests accepted reset
+
+# A new push removes the "tests accepted" label, so a maintainer accepts an older integration-test report again.
+# pull_request_target gives a write token on fork PRs; the job checks out no code and runs no PR code.
+on:
+  pull_request_target: # zizmor: ignore[dangerous-triggers] no checkout, only removes a label
+    branches: [main]
+    types: [synchronize]
+
+permissions: {}
+
+jobs:
+  reset:
+    name: reset
+    if: contains(github.event.pull_request.labels.*.name, 'tests accepted')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+    steps:
+      - uses: step-security/harden-runner@v2.23.0
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            api.github.com:443
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: gh api -X DELETE "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/labels/tests%20accepted"

@@ -9,11 +9,12 @@ use solana_account_decoder::{UiAccountEncoding, encode_ui_account};
 use solana_account_decoder_client_types::UiAccount;
 use solana_pubkey::Pubkey;
 use solana_rpc_client_api::config::RpcAccountInfoConfig;
-use solana_rpc_client_api::response::{Response as RpcResponse, RpcResponseContext};
+use solana_rpc_client_api::response::Response as RpcResponse;
 
 use crate::error::RpcError;
 use crate::http::CloudbreakRpcState;
 use crate::methods::processed;
+use crate::methods::version::response_context;
 use crate::metrics;
 use crate::utils::encoding::check_account_data_len_for_encoding;
 use cloudbreak_core::utils::token::{MintState, is_token_program};
@@ -33,13 +34,21 @@ pub async fn get_account_info(
         .map_err(|e| RpcError::PubkeyValidationError(format!("{e:?}")))?;
 
     let read = processed::read(state, config.commitment, "gAI")?;
+    let mut conn: processed::Conn = None;
+    // Acquire before the bound is read: no await then falls between the bound and the query.
+    // Processed reads its keys from the blocks and acquires only for a key they do not hold.
+    if read.blocks.is_none() {
+        processed::connection(state, &mut conn).await?;
+    }
 
-    let (latest_slot, block_time) = read.slot_and_block_time(state).await?;
+    let (latest_slot, block_time) = read.slot_and_block_time(state, Some(&mut conn)).await?;
 
     if let Some(min_context_slot) = config.min_context_slot
         && latest_slot < min_context_slot
     {
-        return Err(RpcError::MinContextSlotNotReached { context_slot: latest_slot });
+        return Err(RpcError::MinContextSlotNotReached {
+            context_slot: latest_slot,
+        });
     }
 
     let encoding = config.encoding.unwrap_or(UiAccountEncoding::Binary);
@@ -55,6 +64,7 @@ pub async fn get_account_info(
 
     let accounts = processed::read_accounts(
         state,
+        &mut conn,
         &read,
         std::slice::from_ref(&pubkey),
         sql_template,
@@ -67,10 +77,7 @@ pub async fn get_account_info(
     let Some(account) = accounts.into_iter().next().flatten() else {
         // No account for this pubkey (absent, or its newest version is closed). Account not found.
         return Ok(RpcResponse {
-            context: RpcResponseContext {
-                slot: latest_slot,
-                api_version: None,
-            },
+            context: response_context(latest_slot),
             value: None,
         });
     };
@@ -102,6 +109,8 @@ pub async fn get_account_info(
             None
         };
 
+    // Keeps the stored rent_epoch; `new_with_shared_data` forces u64::MAX.
+    #[allow(deprecated)]
     let account_shared_data = AccountSharedData::create_from_existing_shared_data(
         account.lamports,
         account.data.clone(),
@@ -123,10 +132,7 @@ pub async fn get_account_info(
     );
 
     Ok(RpcResponse {
-        context: RpcResponseContext {
-            slot: latest_slot,
-            api_version: None,
-        },
+        context: response_context(latest_slot),
         value: Some(ui_account),
     })
 }

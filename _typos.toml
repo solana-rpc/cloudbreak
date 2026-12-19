@@ -1,0 +1,20 @@
+# Spell check config for `typos` (CI and `just ci`).
+# Config keys `[slot-syncronizer]` and `accounts-file-concurency` are operator contract: renaming them is breaking.
+
+[files]
+extend-exclude = [
+  "crates/core/src/modules/non_circulating/lists.rs",
+  "crates/integration_tests/compare_responses_results/",
+  "crates/integration_tests/*.json",
+]
+
+[default]
+# Base58 pubkeys, signatures and hashes.
+extend-ignore-re = ["\\b[1-9A-HJ-NP-Za-km-z]{32,88}\\b"]
+
+[default.extend-words]
+syncronizer = "syncronizer"
+concurency = "concurency"
+# Agave's precompile API names the argument `instruction_datas`.
+datas = "datas"
+unparseable = "unparseable"

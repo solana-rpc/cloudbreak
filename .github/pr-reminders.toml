@@ -1,0 +1,27 @@
+# Path rules for the `reminders` check. Each rule matches changed files by glob and prints a warning.
+# The check never fails; it only reminds the author and the reviewers.
+
+[[rule]]
+title = "Config changed"
+paths = ["crates/core/src/config.rs", "example.*.toml"]
+message = "Write Upgrade notes with the TOML before/after, use a label other than operator:none, and update the example configs."
+
+[[rule]]
+title = "Migration changed"
+paths = ["crates/migration/**"]
+message = "Migrations need a fresh database: label operator:reindex and write the upgrade steps."
+
+[[rule]]
+title = "RPC method changed"
+paths = ["crates/api/src/methods/**"]
+message = "Update the method's docs and attach the integration-test report."
+
+[[rule]]
+title = "Indexer changed"
+paths = ["crates/index/**"]
+message = "Does this need an indexer restart (a new snapshot and a reindex)? If so, label operator:reindex."
+
+[[rule]]
+title = "Metrics changed"
+paths = ["**/metrics.rs"]
+message = "If a metric or label name changes, list it in the changelog line: dashboards and alerts depend on it."

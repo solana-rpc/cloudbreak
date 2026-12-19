@@ -15,8 +15,8 @@ use super::ingest::SlotBlock;
 use super::store::BlockStore;
 use super::{Anchor, Shared};
 
-/// A null-object handle (README "Optional modules"): the default is the disabled writer. It is the
-/// only owner of the store, so it holds `Option<Inner>` without `Arc` and is not `Clone`.
+/// A null-object handle (`docs/agents/add-an-optional-module.md`); the default is disabled. It
+/// is the only owner of the store, so it holds `Option<Inner>` without `Arc` and is not `Clone`.
 #[derive(Default)]
 pub struct ProcessedWriter(Option<Inner>);
 

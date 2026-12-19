@@ -1,0 +1,41 @@
+name: PR check
+
+# Checks the operator label, the PR template sections and the integration-test report.
+# Rules: docs/versioning.md, docs/agents/open-a-pr.md and scripts/pr-check.py.
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, edited, synchronize, reopened, labeled, unlabeled]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  pr-check:
+    name: PR check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: step-security/harden-runner@v2.23.0
+        with:
+          egress-policy: audit
+      # Rules come from the base branch, so a PR cannot change the rules it is checked against.
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.base.sha }}
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_EVENT_ACTION: ${{ github.event.action }}
+        run: |
+          PR_FILES="$(gh pr view "$PR_NUMBER" -R "$GITHUB_REPOSITORY" --json files --jq '.files[].path')"
+          PR_COMMITS="$(gh pr view "$PR_NUMBER" -R "$GITHUB_REPOSITORY" --json commits --jq '.commits[].oid')"
+          export PR_FILES PR_COMMITS
+          python3 scripts/pr-check.py

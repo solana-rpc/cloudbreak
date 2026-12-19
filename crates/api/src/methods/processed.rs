@@ -39,7 +39,7 @@ use std::sync::Arc;
 
 use cloudbreak_core::modules::processed::{LiveAccount, ProcessedAccount, ProcessedBlocks};
 use rust_decimal::prelude::ToPrimitive;
-use sea_orm::sqlx::{self, Row, postgres::PgRow};
+use sea_orm::sqlx::{self, PgConnection, Postgres, Row, pool::PoolConnection, postgres::PgRow};
 use solana_commitment_config::{CommitmentConfig, CommitmentLevel};
 use solana_pubkey::Pubkey;
 use tokio::time::timeout;
@@ -49,8 +49,11 @@ use crate::error::RpcError;
 use crate::http::CloudbreakRpcState;
 use crate::methods::resolve_commitment;
 use crate::slot_syncronizer::SlotSyncronizerData;
-use cloudbreak_core::utils::token::is_token_program;
 use crate::{db_query, metrics};
+use cloudbreak_core::utils::token::is_token_program;
+
+/// A request's Postgres connection, acquired on first use.
+pub(crate) type Conn = Option<PoolConnection<Postgres>>;
 
 /// How one request reads: at a commitment, or through processed blocks.
 pub(crate) struct Read {
@@ -60,14 +63,22 @@ pub(crate) struct Read {
 }
 
 impl Read {
-    /// The context slot and block time: the head block, or the cached slot at the commitment.
+    /// The context slot and block time: the head block, or the slot at the commitment.
+    /// Pass `conn` when Postgres serves the keys: the slot is then read after it is acquired.
     pub(crate) async fn slot_and_block_time(
         &self,
         state: &CloudbreakRpcState,
+        conn: Option<&mut Conn>,
     ) -> Result<(u64, i64), RpcError> {
-        match &self.blocks {
-            Some(blocks) => Ok((blocks.slot, blocks.block_time)),
-            None => state.latest_slot_and_block_time(self.commitment).await,
+        match (&self.blocks, conn) {
+            (Some(blocks), _) => Ok((blocks.slot, blocks.block_time)),
+            (None, Some(conn)) => {
+                let conn = connection(state, conn).await?;
+                state
+                    .latest_slot_and_block_time_on(self.commitment, conn)
+                    .await
+            }
+            (None, None) => state.latest_slot_and_block_time(self.commitment).await,
         }
     }
 
@@ -77,6 +88,18 @@ impl Read {
             .as_ref()
             .map_or(latest_slot, |blocks| blocks.anchor_slot)
     }
+}
+
+/// The connection in `conn`, acquired from the pool on first use.
+pub(crate) async fn connection<'c>(
+    state: &CloudbreakRpcState,
+    conn: &'c mut Conn,
+) -> Result<&'c mut PgConnection, RpcError> {
+    if conn.is_none() {
+        *conn = Some(state.acquire().await?);
+    }
+    let conn = conn.as_mut().expect("connection acquired above");
+    Ok(&mut **conn)
 }
 
 /// Resolves the request commitment. `method` is the metric label.
@@ -175,19 +198,20 @@ impl Account {
 
     fn from_row(row: &PgRow, with_mint: bool) -> Result<Self, RpcError> {
         let mint_data = if with_mint {
-            row.try_get::<Vec<u8>, _>("mint_data").ok().map(Arc::new)
+            column::<Option<Vec<u8>>>(row, "mint_data")?.map(Arc::new)
         } else {
             None
         };
+        let rent_epoch = column::<rust_decimal::Decimal>(row, "rent_epoch")?;
         Ok(Self {
-            lamports: row.get::<i64, _>("lamports") as u64,
+            lamports: column::<i64>(row, "lamports")? as u64,
             owner: pubkey_column(row, "owner")?,
-            executable: row.get("executable"),
-            rent_epoch: row
-                .get::<rust_decimal::Decimal, _>("rent_epoch")
-                .to_u64()
-                .unwrap_or(0),
-            data: Arc::new(row.get("data")),
+            executable: column(row, "executable")?,
+            rent_epoch: rent_epoch.to_u64().ok_or_else(|| {
+                tracing::error!("rent_epoch {rent_epoch} does not fit in u64");
+                RpcError::InternalError
+            })?,
+            data: Arc::new(column(row, "data")?),
             mint_data,
         })
     }
@@ -210,9 +234,12 @@ impl Account {
 /// every key reads Postgres with `sql_template` at `latest_slot`. With blocks,
 /// a live key comes from memory and an unknown key reads Postgres at the anchor.
 /// `$1` in the template binds one bytea, or a bytea array when the template
-/// unnests it. `what` names the method in logs.
+/// unnests it. `what` names the method in logs. A query runs on `conn`,
+/// acquired here if the caller has none.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn read_accounts(
     state: &CloudbreakRpcState,
+    conn: &mut Conn,
     read: &Read,
     keys: &[Pubkey],
     sql_template: &str,
@@ -236,7 +263,8 @@ pub(crate) async fn read_accounts(
     let mut found = HashMap::with_capacity(unknown.len());
     if !unknown.is_empty() {
         let bound = read.sql_slot_bound(latest_slot);
-        for row in fetch_accounts(state, sql_template, &unknown, bound, what).await? {
+        let conn = connection(state, conn).await?;
+        for row in fetch_accounts(state, conn, sql_template, &unknown, bound, what).await? {
             found.insert(
                 pubkey_column(&row, "pubkey")?,
                 Account::from_row(&row, with_mint)?,
@@ -245,12 +273,28 @@ pub(crate) async fn read_accounts(
     }
 
     let mut accounts = in_key_order(keys, &in_blocks, found);
-    if let Some(blocks) = &read.blocks
-        && with_mint
-    {
-        resolve_mints(state, blocks, &mut accounts, &in_blocks).await?;
+    if let Some(blocks) = &read.blocks {
+        let mints_from_postgres =
+            with_mint && resolve_mints(state, conn, blocks, &mut accounts, &in_blocks).await?;
+        count_processed_read(what, with_mint, !unknown.is_empty() || mints_from_postgres);
+        if !keys.is_empty() {
+            let from_memory = keys.len() - unknown.len();
+            metrics::CLOUDBREAK_API_PROCESSED_READ_MEMORY_PERCENT
+                .with_label_values(&[what])
+                .observe(from_memory as f64 * 100.0 / keys.len() as f64);
+        }
     }
     Ok(accounts)
+}
+
+/// Counts a read with blocks. `with_mint` is jsonParsed for gAI and gMA, and always set for
+/// getTokenAccountBalance.
+fn count_processed_read(what: &str, with_mint: bool, from_postgres: bool) {
+    let encoding = if with_mint { "json_parsed" } else { "other" };
+    let source = if from_postgres { "postgres" } else { "memory" };
+    metrics::CLOUDBREAK_API_PROCESSED_READS_TOTAL
+        .with_label_values(&[what, encoding, source])
+        .inc();
 }
 
 /// Pairs each key with its account from the blocks, from Postgres, or `None`.
@@ -269,12 +313,15 @@ fn in_key_order(
         .collect()
 }
 
+/// Fills the mint data of token accounts from the blocks, or from Postgres at the anchor.
+/// Returns whether it read Postgres.
 async fn resolve_mints(
     state: &CloudbreakRpcState,
+    conn: &mut Conn,
     blocks: &ProcessedBlocks,
     accounts: &mut [Option<Account>],
     in_blocks: &[ProcessedAccount<'_>],
-) -> Result<(), RpcError> {
+) -> Result<bool, RpcError> {
     let mut queried: Vec<(usize, Pubkey)> = Vec::new();
     for (index, (account, from_blocks)) in accounts.iter_mut().zip(in_blocks).enumerate() {
         let Some(account) = account else {
@@ -294,7 +341,7 @@ async fn resolve_mints(
         }
     }
     if queried.is_empty() {
-        return Ok(());
+        return Ok(false);
     }
 
     let mut mints: Vec<Pubkey> = queried.iter().map(|(_, mint)| *mint).collect();
@@ -303,6 +350,7 @@ async fn resolve_mints(
     let sql_template = include_str!("../db/getMultipleAccounts.sql");
     let rows = fetch_accounts(
         state,
+        connection(state, conn).await?,
         sql_template,
         &mints,
         blocks.anchor_slot,
@@ -311,7 +359,7 @@ async fn resolve_mints(
     .await?;
     let mut found = HashMap::with_capacity(rows.len());
     for row in &rows {
-        let data = Arc::new(row.get::<Vec<u8>, _>("data"));
+        let data = Arc::new(column::<Vec<u8>>(row, "data")?);
         found.insert(pubkey_column(row, "pubkey")?, data);
     }
     for (index, mint) in queried {
@@ -319,12 +367,13 @@ async fn resolve_mints(
             account.mint_data = found.get(&mint).cloned();
         }
     }
-    Ok(())
+    Ok(true)
 }
 
-/// Runs `sql_template` for `keys` bounded at `slot` under the API query timeout.
+/// Runs `sql_template` on `conn` for `keys` bounded at `slot` under the API query timeout.
 async fn fetch_accounts(
     state: &CloudbreakRpcState,
+    conn: &mut PgConnection,
     sql_template: &str,
     keys: &[Pubkey],
     slot: u64,
@@ -351,10 +400,9 @@ async fn fetch_accounts(
     };
     let query = query.bind(slot as i64);
 
-    let pool = state.database.get_postgres_connection_pool();
     timeout(state.queries_timeout, async {
         let span = tracing::info_span!("account_db", method = what);
-        query.fetch_all(pool).instrument(span).await
+        query.fetch_all(conn).instrument(span).await
     })
     .await
     .map_err(|_elapsed| {
@@ -363,6 +411,17 @@ async fn fetch_accounts(
     })?
     .map_err(|e| {
         tracing::error!("Database query error: {}", e);
+        RpcError::InternalError
+    })
+}
+
+/// Decodes one column; a bad value is a -32603 for the request, never a panic.
+fn column<'r, T: sqlx::Decode<'r, sqlx::Postgres> + sqlx::Type<sqlx::Postgres>>(
+    row: &'r PgRow,
+    name: &str,
+) -> Result<T, RpcError> {
+    row.try_get(name).map_err(|e| {
+        tracing::error!("failed to decode column {name}: {e}");
         RpcError::InternalError
     })
 }

@@ -6,20 +6,25 @@
 use crate::error::RpcError;
 use crate::http::server::HttpHandlerResponse;
 use crate::http::server::ResponseBody;
+use crate::metrics;
 use crate::modules::bandwidth;
+use crate::modules::big_mint_scans::BigMintScans;
 use crate::modules::cache::GpaProcessor;
 use crate::modules::supply_cache::SharedSupplySnapshot;
 use crate::modules::vote_accounts_cache::SharedStakesSnapshot;
 use crate::query_tracker_client::QueryTrackerClient;
 use crate::slot_syncronizer::SlotSyncronizerData;
 use agave_feature_set::FeatureSet;
+use cloudbreak_core::modules::largest_accounts::LargestAccounts;
 use cloudbreak_core::modules::mint_cache::MintCache;
 use cloudbreak_core::modules::processed::ProcessedAccounts;
+use cloudbreak_core::modules::token_largest_accounts::TokenLargestAccounts;
 use cloudbreak_core::{
-    AccountSelectorConfig, MethodSection, ProcessedCommitmentBehavior, UnhealthyResponseBehavior,
+    AccountSelectorConfig, ProcessedCommitmentBehavior, UnhealthyResponseBehavior,
 };
 use cloudbreak_entity::slots;
 use hyper::StatusCode;
+use sea_orm::sqlx::{self, PgConnection, Postgres, pool::PoolConnection};
 use sea_orm::{DatabaseConnection, EntityTrait};
 use serde::{Deserialize, Serialize};
 use solana_commitment_config::CommitmentLevel;
@@ -27,6 +32,7 @@ use solana_rpc_client_api::response::Response as RpcResponse;
 use std::num::NonZeroUsize;
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
+use tokio::time::timeout;
 use tracing::Instrument;
 
 #[derive(Clone)]
@@ -117,17 +123,17 @@ pub struct CloudbreakRpcState {
     pub supply_enabled: bool,
     pub supply_cache: SharedSupplySnapshot,
     pub feature_set_cache: Arc<RwLock<Option<CachedFeatureSet>>>,
-    /// The `[largest-accounts]` API section; getLargestAccounts is served when
-    /// its `enabled` flag is set.
-    pub largest_accounts: MethodSection,
-    /// The `[token-largest-accounts]` API section; getTokenLargestAccounts is
-    /// served when its `enabled` flag is set.
-    pub token_largest_accounts: MethodSection,
+    /// The `[largest-accounts]` handle. The disabled handle answers -32601 Method not found.
+    pub largest_accounts: LargestAccounts,
+    /// The `[token-largest-accounts]` handle. The disabled handle answers -32601 Method not found.
+    pub token_largest_accounts: TokenLargestAccounts,
     /// The `[processed-accounts]` handle. The disabled handle routes every
     /// request through `resolve_commitment`.
     pub processed: ProcessedAccounts,
     /// The `[mint-cache]` handle. The disabled handle sends every mint lookup to Postgres.
     pub mint_cache: MintCache,
+    /// The `[big-mint-scans]` handle. The disabled handle lets every scan run at once.
+    pub big_mint_scans: BigMintScans,
 }
 
 impl CloudbreakRpcState {
@@ -151,10 +157,11 @@ impl CloudbreakRpcState {
         simulation_supported: bool,
         supply_enabled: bool,
         supply_cache: SharedSupplySnapshot,
-        largest_accounts: MethodSection,
-        token_largest_accounts: MethodSection,
+        largest_accounts: LargestAccounts,
+        token_largest_accounts: TokenLargestAccounts,
         processed: ProcessedAccounts,
         mint_cache: MintCache,
+        big_mint_scans: BigMintScans,
     ) -> Self {
         Self {
             database,
@@ -180,6 +187,7 @@ impl CloudbreakRpcState {
             token_largest_accounts,
             processed,
             mint_cache,
+            big_mint_scans,
         }
     }
 
@@ -231,6 +239,58 @@ impl CloudbreakRpcState {
                 Ok((model.slot as u64, model.block_time))
             }
         }
+    }
+
+    /// A pool connection, under the API query timeout. A method that reads accounts at a slot
+    /// bound acquires it before it reads the bound.
+    pub async fn acquire(&self) -> Result<PoolConnection<Postgres>, RpcError> {
+        let pool = self.database.get_postgres_connection_pool();
+        let pool_state = if pool.num_idle() > 0 { "idle" } else { "empty" };
+        let started = Instant::now();
+        let conn = timeout(self.queries_timeout, pool.acquire())
+            .instrument(tracing::info_span!("db_acquire"))
+            .await
+            .map_err(|_elapsed| {
+                tracing::error!("connection acquire timed out");
+                RpcError::InternalError
+            })?
+            .map_err(|e| {
+                tracing::error!("connection acquire error: {e}");
+                RpcError::InternalError
+            })?;
+        metrics::CLOUDBREAK_API_DB_ACQUIRE_US
+            .with_label_values(&[pool_state])
+            .observe(started.elapsed().as_micros() as f64);
+        Ok(conn)
+    }
+
+    /// Like [`Self::latest_slot_and_block_time`], but reads the `slots` row on `conn`.
+    /// The caller then runs its account query on the same connection.
+    pub async fn latest_slot_and_block_time_on(
+        &self,
+        commitment: CommitmentLevel,
+        conn: &mut PgConnection,
+    ) -> Result<(u64, i64), RpcError> {
+        if self.slot_syncronizer_data.is_some() {
+            return self.latest_slot_and_block_time(commitment).await;
+        }
+        let (slot, block_time, health): (i64, i64, bool) =
+            sqlx::query_as("SELECT slot, block_time, health FROM slots WHERE commitment = $1")
+                .bind(commitment as i32)
+                .fetch_optional(conn)
+                .instrument(tracing::info_span!("slot_db"))
+                .await
+                .map_err(|e| {
+                    tracing::error!("slots query error: {e}");
+                    RpcError::InternalError
+                })?
+                .ok_or(RpcError::InternalError)?;
+
+        if !health {
+            return Err(self.node_unhealthy());
+        }
+
+        Ok((slot as u64, block_time))
     }
 }
 
@@ -324,12 +384,10 @@ fn extract_param<T: serde::de::DeserializeOwned>(
     match params {
         serde_json::Value::Array(arr) => arr
             .get(index)
-            .ok_or_else(|| format!("Missing parameter at index {}", index))
-            .and_then(|v| {
-                serde_json::from_value(v.clone()).map_err(|e| format!("Invalid parameter: {}", e))
-            }),
-        serde_json::Value::Null => Err(format!("Missing parameter at index {}", index)),
-        _ => Err("Parameters must be an array".to_string()),
+            .ok_or_else(|| missing_params_message(index))
+            .and_then(|v| serde_json::from_value(v.clone()).map_err(invalid_params_message)),
+        serde_json::Value::Null => Err(missing_params_message(index)),
+        _ => Err("`params` should be an array".to_string()),
     }
 }
 
@@ -342,11 +400,31 @@ fn extract_optional_param<T: serde::de::DeserializeOwned>(
             None | Some(serde_json::Value::Null) => Ok(None),
             Some(v) => serde_json::from_value(v.clone())
                 .map(Some)
-                .map_err(|e| format!("Invalid parameter: {}", e)),
+                .map_err(invalid_params_message),
         },
         serde_json::Value::Null => Ok(None),
-        _ => Err("Parameters must be an array".to_string()),
+        _ => Err("`params` should be an array".to_string()),
     }
+}
+
+/// Agave reports a short `params` with the method's required count, not the first missing index.
+fn require_params(params: &serde_json::Value, required: usize) -> Result<(), String> {
+    match params {
+        serde_json::Value::Array(arr) if arr.len() < required => {
+            Err(missing_params_message(required - 1))
+        }
+        serde_json::Value::Null => Err(missing_params_message(required - 1)),
+        _ => Ok(()),
+    }
+}
+
+// Same texts as Agave's jsonrpc-core, so clients see identical -32602 messages.
+fn missing_params_message(index: usize) -> String {
+    format!("`params` should have at least {} argument(s)", index + 1)
+}
+
+fn invalid_params_message(e: serde_json::Error) -> String {
+    format!("Invalid params: {e}.")
 }
 
 fn make_error_response(id: serde_json::Value, code: i32, message: String) -> HttpHandlerResponse {

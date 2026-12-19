@@ -1,0 +1,12 @@
+# cargo-release: bumps the workspace version and creates the signed release tag.
+# The release flow is in docs/agents/cut-a-release.md.
+allow-branch = ["main", "release/*"]
+shared-version = true
+consolidate-commits = true
+publish = false
+push = false
+sign-commit = true
+sign-tag = true
+tag-name = "v{{version}}"
+tag-message = "Cloudbreak {{version}}"
+pre-release-commit-message = "chore(release): v{{version}}"

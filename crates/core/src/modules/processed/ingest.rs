@@ -108,6 +108,7 @@ pub(crate) mod tests {
             data,
             write_version: 0,
             txn_signature: None,
+            txn_index: None,
         }
     }
 

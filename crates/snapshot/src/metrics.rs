@@ -4,48 +4,68 @@
  */
 
 use prometheus::{Counter, CounterVec, GaugeVec, Histogram, HistogramOpts, Opts};
+use std::sync::LazyLock;
 
-lazy_static::lazy_static! {
-    pub static ref DB_SNAPSHOT_ERRORS: Counter = Counter::new(
+pub static DB_SNAPSHOT_ERRORS: LazyLock<Counter> = LazyLock::new(|| {
+    Counter::new(
         "cloudbreak_db_snapshot_errors",
-        "Number of DB snapshot errors"
+        "Number of DB snapshot errors",
     )
-    .expect("Failed to create Snapshot DB errors counter");
+    .expect("Failed to create Snapshot DB errors counter")
+});
 
-    pub static ref SNAPSHOT_BATCH_INSERT_TIME: Histogram = Histogram::with_opts(
-        HistogramOpts::new(
-            "cloudbreak_snapshot_batch_insert_time",
-            "Time taken to insert a batch of snapshot accounts"
-        )
+pub static SNAPSHOT_BATCH_INSERT_TIME: LazyLock<Histogram> = LazyLock::new(|| {
+    Histogram::with_opts(HistogramOpts::new(
+        "cloudbreak_snapshot_batch_insert_time",
+        "Time taken to insert a batch of snapshot accounts",
+    ))
+    .expect("Failed to create block size histogram")
+});
+
+pub static PROCESSED_SNAPSHOT_ITEMS: LazyLock<GaugeVec> = LazyLock::new(|| {
+    GaugeVec::new(
+        Opts::new(
+            "cloudbreak_processed_snapshot_items",
+            "Number of processed snapshot items",
+        ),
+        &["type"],
     )
-    .expect("Failed to create block size histogram");
+    .expect("Failed to create processed snapshot items counter")
+});
 
-    pub static ref PROCESSED_SNAPSHOT_ITEMS: GaugeVec = GaugeVec::new(
-        Opts::new("cloudbreak_processed_snapshot_items", "Number of processed snapshot items"),
-        &["type"]
-    )
-    .expect("Failed to create processed snapshot items counter");
-
-    pub static ref SNAPSHOT_CLEAN_UP_DUPLICATED_ACCOUNTS_BATCH_TIME: Histogram = Histogram::with_opts(
-        HistogramOpts::new(
+pub static SNAPSHOT_CLEAN_UP_DUPLICATED_ACCOUNTS_BATCH_TIME: LazyLock<Histogram> =
+    LazyLock::new(|| {
+        Histogram::with_opts(HistogramOpts::new(
             "cloudbreak_snapshot_clean_up_duplicated_accounts_batch_time",
-            "Time taken to clean up a batch of duplicated accounts"
+            "Time taken to clean up a batch of duplicated accounts",
+        ))
+        .expect("Failed to create snapshot clean up duplicated accounts batch time histogram")
+    });
+
+pub static SNAPSHOT_ACCOUNTS_BUFFER_SIZE: LazyLock<GaugeVec> = LazyLock::new(|| {
+    GaugeVec::new(
+        Opts::new(
+            "cloudbreak_snapshot_accounts_buffer_size",
+            "Size of the buffer for snapshot accounts",
+        ),
+        &["type"],
+    )
+    .expect("Failed to create snapshot accounts buffer size gauge")
+});
+
+pub static SNAPSHOT_CLEAN_UP_DUPLICATED_ACCOUNTS_BATCH_ROWS_AFFECTED: LazyLock<CounterVec> =
+    LazyLock::new(|| {
+        CounterVec::new(
+            Opts::new(
+                "cloudbreak_snapshot_clean_up_duplicated_accounts_batch_rows_affected",
+                "Number of rows affected by a batch of duplicated accounts",
+            ),
+            &["type"],
         )
-    )
-    .expect("Failed to create snapshot clean up duplicated accounts batch time histogram");
-
-    pub static ref SNAPSHOT_ACCOUNTS_BUFFER_SIZE: GaugeVec = GaugeVec::new(
-        Opts::new("cloudbreak_snapshot_accounts_buffer_size", "Size of the buffer for snapshot accounts"),
-        &["type"]
-    )
-    .expect("Failed to create snapshot accounts buffer size gauge");
-
-    pub static ref SNAPSHOT_CLEAN_UP_DUPLICATED_ACCOUNTS_BATCH_ROWS_AFFECTED: CounterVec = CounterVec::new(
-        Opts::new("cloudbreak_snapshot_clean_up_duplicated_accounts_batch_rows_affected", "Number of rows affected by a batch of duplicated accounts"),
-        &["type"]
-    )
-    .expect("Failed to create snapshot clean up duplicated accounts batch rows affected counter");
-}
+        .expect(
+            "Failed to create snapshot clean up duplicated accounts batch rows affected counter",
+        )
+    });
 
 pub fn increment_db_snapshot_errors() {
     DB_SNAPSHOT_ERRORS.inc();

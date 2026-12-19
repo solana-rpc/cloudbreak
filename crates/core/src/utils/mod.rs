@@ -5,4 +5,5 @@
 
 //! Helpers shared by the API and the indexer.
 
+pub mod secret;
 pub mod token;

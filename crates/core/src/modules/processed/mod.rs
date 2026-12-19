@@ -91,6 +91,8 @@
 //!   breaks, a block that mixes two attempts at a slot can be served.
 //! - `parent_blockhash` equals the parent block's `blockhash`. Agave bank
 //!   construction enforces it. If it breaks, nothing links and no blocks are served.
+//! - A slot carries one bank at a time. The store keys conflicts on blockhash and
+//!   ignores `bank_id`.
 
 mod ingest;
 mod read;

@@ -2,9 +2,7 @@ use std::collections::HashMap;
 
 use solana_pubkey::Pubkey;
 
-use crate::accountsdb_helpers::{
-    DeserializableVersionedBank, DeserializableVersionedEpochStakes,
-};
+use crate::accountsdb_helpers::{DeserializableVersionedBank, DeserializableVersionedEpochStakes};
 
 /// Per-snapshot stake data extracted from `DeserializableVersionedBank`.
 /// This is what Agave's `getVoteAccounts` uses for the two non-account-derived
@@ -29,7 +27,9 @@ pub fn extract_stake_data(
     bank: &DeserializableVersionedBank,
     versioned_epoch_stakes: &HashMap<u64, DeserializableVersionedEpochStakes>,
 ) -> SnapshotStakeData {
-    let epoch = bank.epoch;
+    // Mirrors Agave's `Bank::get_epoch_and_slot_index`. The schedule's warmup epochs make
+    // this differ from `slot / slots_per_epoch` on some clusters.
+    let epoch = bank.epoch_schedule.get_epoch(bank.slot);
 
     let epoch_set: std::collections::HashSet<Pubkey> = versioned_epoch_stakes
         .get(&epoch)

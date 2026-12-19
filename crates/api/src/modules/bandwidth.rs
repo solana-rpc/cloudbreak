@@ -36,8 +36,8 @@ use std::sync::RwLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
-use lazy_static::lazy_static;
 use prometheus::{GaugeVec, HistogramOpts, HistogramVec, Opts, Registry};
+use std::sync::LazyLock;
 
 /// Length of each throughput window. Bytes accumulated in one slot is already a
 /// bytes/sec rate, so no extrapolation is applied to either view.
@@ -123,23 +123,26 @@ fn throughput_buckets() -> Vec<f64> {
     ]
 }
 
-lazy_static! {
-    static ref STATE: RwLock<HashMap<String, Arc<ClientBw>>> = RwLock::new(HashMap::new());
+static STATE: LazyLock<RwLock<HashMap<String, Arc<ClientBw>>>> =
+    LazyLock::new(|| RwLock::new(HashMap::new()));
 
-    /// View A: peak per-client-IP egress throughput (bytes/sec) over any 1 s
-    /// window in the trailing `WINDOW_SECS`.
-    pub static ref CLIENT_IP_PEAK_BYTES_PER_SEC: GaugeVec = GaugeVec::new(
+/// View A: peak per-client-IP egress throughput (bytes/sec) over any 1 s
+/// window in the trailing `WINDOW_SECS`.
+pub static CLIENT_IP_PEAK_BYTES_PER_SEC: LazyLock<GaugeVec> = LazyLock::new(|| {
+    GaugeVec::new(
         Opts::new(
             "cloudbreak_api_client_ip_peak_bytes_per_second",
             "Peak per-client-IP egress throughput in bytes/sec over any 1s window in the trailing 60s."
         ),
         &["client_ip"],
     )
-    .unwrap();
+    .unwrap()
+});
 
-    /// View B: distribution of per-client-IP egress throughput (bytes/sec),
-    /// sampled over 1 s windows.
-    pub static ref CLIENT_IP_THROUGHPUT_BYTES_PER_SEC: HistogramVec = HistogramVec::new(
+/// View B: distribution of per-client-IP egress throughput (bytes/sec),
+/// sampled over 1 s windows.
+pub static CLIENT_IP_THROUGHPUT_BYTES_PER_SEC: LazyLock<HistogramVec> = LazyLock::new(|| {
+    HistogramVec::new(
         HistogramOpts::new(
             "cloudbreak_api_client_ip_throughput_bytes_per_second",
             "Distribution of per-client-IP egress throughput in bytes/sec, sampled over 1s windows."
@@ -147,8 +150,8 @@ lazy_static! {
         .buckets(throughput_buckets()),
         &["client_ip"],
     )
-    .unwrap();
-}
+    .unwrap()
+});
 
 /// Register the bandwidth collectors and start the background sampler — but
 /// only when `enabled`. When disabled this is a no-op: nothing is registered

@@ -1,0 +1,26 @@
+name: PR reminders
+
+# Warns when a PR touches config, migrations, RPC methods, the indexer or metrics. Never fails.
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  reminders:
+    name: reminders
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: step-security/harden-runner@v2.23.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: git diff --name-only "${BASE_SHA}...HEAD" | scripts/pr-reminders.py

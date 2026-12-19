@@ -3,8 +3,8 @@
  * Copyright 2025-2026 Triton One Limited. All rights reserved.
  */
 
-//! The config of every binary. Optional modules follow the "Optional modules" rules in the
-//! README: an `Option` section with `enabled` here, a null-object handle in the module.
+//! The config of every binary. Optional modules follow `docs/agents/add-an-optional-module.md`:
+//! an `Option` section with `enabled` here, a null-object handle in the module.
 
 // use crate::AccountSelect;
 use anyhow::Result;
@@ -20,6 +20,8 @@ use std::str::FromStr;
 use std::time::Duration;
 use toml::from_str;
 
+use crate::utils::secret::Redacted;
+
 pub const DEFAULT_API_PROM_METRICS_COLLECTOR_PORT: u16 = 8875;
 pub const DEFAULT_OTLP_COLLECTOR_PORT: u16 = 4318;
 pub const DEFAULT_API_SERVER_PORT: u16 = 4000;
@@ -28,7 +30,13 @@ pub trait TryLoadConfig: Sized + DeserializeOwned {
     fn try_load(path: &str) -> Result<Self> {
         let config = fs::read_to_string(path)?;
 
-        Ok(from_str(&config)?)
+        // The toml error's Display quotes the bad line, which can hold a password.
+        from_str(&config).map_err(|err| {
+            let line = err
+                .span()
+                .map_or(0, |span| config[..span.start].matches('\n').count() + 1);
+            anyhow::anyhow!("invalid config {path} at line {line}: {}", err.message())
+        })
     }
 }
 
@@ -38,7 +46,7 @@ pub struct GrpcConfig {
     pub endpoint: String,
     /// The token to use for authentication.
     #[serde(rename = "x-token")]
-    pub x_token: Option<String>,
+    pub x_token: Option<Redacted<String>>,
     /// The timeout for the connection.
     pub timeout: u64,
     /// The count of workers handling subscription events simultaneously
@@ -89,14 +97,6 @@ pub struct GrpcConfig {
 }
 
 impl GrpcConfig {
-    pub fn rpc_url(&self) -> String {
-        format!(
-            "{}/{}:8899",
-            self.endpoint,
-            self.x_token.clone().unwrap_or_default()
-        )
-    }
-
     const fn default_sources_channel_size() -> usize {
         1_000
     }
@@ -156,6 +156,18 @@ impl AccountSelectorConfig {
 
     /// `simulateTransaction` requires a full unfiltered index
     pub fn supports_simulation(&self) -> bool {
+        self.include.is_empty() && self.exclude.is_empty()
+    }
+
+    /// `getTokenLargestAccounts` requires both token programs to be indexed.
+    pub fn supports_token_largest_accounts(&self) -> bool {
+        use crate::utils::token::{LEGACY_TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID};
+        self.is_program_selected(&LEGACY_TOKEN_PROGRAM_ID)
+            && self.is_program_selected(&TOKEN_2022_PROGRAM_ID)
+    }
+
+    /// `getLargestAccounts` ranks every account, so it requires a full unfiltered index.
+    pub fn supports_largest_accounts(&self) -> bool {
         self.include.is_empty() && self.exclude.is_empty()
     }
 }
@@ -256,7 +268,7 @@ impl EnvironmentInfo {
 
 #[derive(Deserialize, Default, Debug, Clone)]
 pub struct DatabaseConfig {
-    pub url: String,
+    pub url: Redacted<String>,
     #[serde(rename = "max-connections")]
     pub max_connections: Option<u32>,
     #[serde(rename = "min-connections")]
@@ -288,7 +300,7 @@ pub struct DatabaseConfig {
     #[serde(rename = "sqlx-logging")]
     pub sqlx_logging: Option<bool>,
     #[serde(rename = "sqlcipher-key")]
-    pub sqlcipher_key: Option<Cow<'static, str>>,
+    pub sqlcipher_key: Option<Redacted<Cow<'static, str>>>,
     #[serde(rename = "schema-search-path")]
     pub schema_search_path: Option<String>,
     #[serde(rename = "test-before-acquire")]
@@ -349,7 +361,7 @@ impl DatabaseConfig {
 
 impl From<DatabaseConfig> for ConnectOptions {
     fn from(config: DatabaseConfig) -> Self {
-        let mut options = ConnectOptions::new(config.url);
+        let mut options = ConnectOptions::new(config.url.into_inner());
 
         if let Some(max_conn) = config.max_connections {
             options.max_connections(max_conn);
@@ -373,7 +385,7 @@ impl From<DatabaseConfig> for ConnectOptions {
             options.sqlx_logging(sqlx_logging);
         }
         if let Some(key) = config.sqlcipher_key {
-            options.sqlcipher_key(key);
+            options.sqlcipher_key(key.into_inner());
         }
         if let Some(path) = config.schema_search_path {
             options.set_schema_search_path(path);
@@ -416,26 +428,31 @@ pub struct IndexConfig {
     /// partitioning off, a snapshot section, and an empty programs filter.
     #[serde(default)]
     pub supply: Option<SupplyConfig>,
-    /// The indexer maintains the `getLargestAccounts` sentinel tops when this
-    /// section is present with `enabled = true`.
-    #[serde(rename = "largest-accounts")]
+    /// Creates the `lamports` indexes that getLargestAccounts reads.
+    #[serde(rename = "largest-accounts", default)]
     pub largest_accounts: Option<LargestAccountsConfig>,
+    /// Creates the `token_mint_amount` indexes that getTokenLargestAccounts reads.
+    #[serde(rename = "token-largest-accounts", default)]
+    pub token_largest_accounts: Option<TokenLargestAccountsConfig>,
     /// Finalized slots between cleanup drains. 1 drains every slot.
     #[serde(
         rename = "cleanup-interval-slots",
         default = "IndexConfig::default_cleanup_interval_slots"
     )]
     pub cleanup_interval_slots: u64,
+    /// Newest finalized slots no cleanup drain takes. An API read whose slot bound lags the
+    /// finalized slot by up to this many slots still finds the versions they supersede.
+    #[serde(
+        rename = "cleanup-delay-slots",
+        default = "IndexConfig::default_cleanup_delay_slots"
+    )]
+    pub cleanup_delay_slots: u64,
     /// Keys per cleanup statement. Bounds how long one DELETE holds its row locks.
     #[serde(
         rename = "cleanup-batch-size",
         default = "IndexConfig::default_cleanup_batch_size"
     )]
     pub cleanup_batch_size: usize,
-    /// The indexer maintains per-mint `getTokenLargestAccounts` tops when this
-    /// section is present with `enabled = true`.
-    #[serde(rename = "token-largest-accounts")]
-    pub token_largest_accounts: Option<TokenLargestAccountsConfig>,
     /// The indexer keeps the `mints` table and its in-memory copy when this section is present
     /// with `enabled = true`. Requires `[snapshot]` and both token programs indexed.
     #[serde(rename = "mint-cache")]
@@ -477,7 +494,10 @@ pub struct SupplyConfig {
     pub enabled: bool,
     /// Accounts kept resident in the hot-accounts map, about 65 bytes each.
     /// Stake accounts live in the non-circulating stake map instead.
-    #[serde(rename = "hot-accounts", default = "SupplyConfig::default_hot_accounts")]
+    #[serde(
+        rename = "hot-accounts",
+        default = "SupplyConfig::default_hot_accounts"
+    )]
     pub hot_accounts: usize,
 }
 
@@ -487,59 +507,88 @@ impl SupplyConfig {
     }
 }
 
-/// `[largest-accounts]` (getLargestAccounts): enables the
-/// SOL/circulating/non-circulating sentinel tops.
-#[derive(Deserialize, Debug, Clone)]
-#[serde(deny_unknown_fields)]
-pub struct LargestAccountsConfig {
-    /// Master switch; the section is inert unless `enabled = true`.
-    #[serde(default)]
-    pub enabled: bool,
-    /// In-memory holders kept per sentinel top; only the top 20 are persisted,
-    /// the surplus absorbs evictions.
-    #[serde(
-        rename = "accounts-per-mint",
-        default = "default_largest_accounts_per_mint"
-    )]
-    pub accounts_per_mint: usize,
-    #[serde(
-        rename = "prune-interval-slots",
-        default = "default_largest_prune_interval_slots"
-    )]
-    pub prune_interval_slots: u64,
-}
-
-/// `[token-largest-accounts]` (getTokenLargestAccounts): enables a per-mint
-/// top for each mint in `tracked-mints`.
-#[derive(Deserialize, Debug, Clone)]
+/// `[token-largest-accounts]` (`getTokenLargestAccounts`). Off unless it is present with
+/// `enabled = true`. The indexer creates the `token_mint_amount` indexes; the API serves the method.
+#[derive(Deserialize, Debug, Clone, Default)]
 #[serde(deny_unknown_fields)]
 pub struct TokenLargestAccountsConfig {
-    /// Master switch; the section is inert unless `enabled = true`.
     #[serde(default)]
     pub enabled: bool,
-    /// Mint addresses to track.
-    #[serde(rename = "tracked-mints", default)]
-    pub tracked_mints: Vec<PubkeyDef>,
-    /// In-memory holders kept per mint; only the top 20 are persisted, the
-    /// surplus absorbs evictions.
-    #[serde(
-        rename = "accounts-per-mint",
-        default = "default_largest_accounts_per_mint"
-    )]
-    pub accounts_per_mint: usize,
-    #[serde(
-        rename = "prune-interval-slots",
-        default = "default_largest_prune_interval_slots"
-    )]
-    pub prune_interval_slots: u64,
 }
 
-const fn default_largest_accounts_per_mint() -> usize {
-    100
+impl TokenLargestAccountsConfig {
+    /// On the API, the indexer must index both token programs, or the top 20 misses accounts.
+    pub fn check_required_api_modules(&self, indexer_filter: &AccountSelectorConfig) -> Result<()> {
+        if !self.enabled {
+            return Ok(());
+        }
+        anyhow::ensure!(
+            indexer_filter.supports_token_largest_accounts(),
+            "token-largest-accounts requires the indexer to index both token programs"
+        );
+        Ok(())
+    }
+
+    /// On the indexer, the index holds the token accounts of both token programs.
+    pub fn check_required_indexer_modules(&self, config: &IndexConfig) -> Result<()> {
+        if !self.enabled {
+            return Ok(());
+        }
+        anyhow::ensure!(
+            config.programs.supports_token_largest_accounts(),
+            "token-largest-accounts requires both token programs in the [programs] filter"
+        );
+        Ok(())
+    }
 }
 
-const fn default_largest_prune_interval_slots() -> u64 {
-    20
+/// `[largest-accounts]` (`getLargestAccounts`). Off unless it is present with `enabled = true`.
+/// The indexer creates the `lamports` indexes; the API serves the method.
+#[derive(Deserialize, Debug, Clone, Default)]
+#[serde(deny_unknown_fields)]
+pub struct LargestAccountsConfig {
+    #[serde(default)]
+    pub enabled: bool,
+}
+
+impl LargestAccountsConfig {
+    /// On the API, the `circulating` and `nonCirculating` filters read the `[supply]` module's
+    /// non-circulating member list, and the indexer must index every program.
+    pub fn check_required_api_modules(
+        &self,
+        config: &ApiConfig,
+        indexer_filter: &AccountSelectorConfig,
+    ) -> Result<()> {
+        if !self.enabled {
+            return Ok(());
+        }
+        anyhow::ensure!(
+            config.supply_enabled(),
+            "largest-accounts requires [supply] enabled = true"
+        );
+        anyhow::ensure!(
+            indexer_filter.supports_largest_accounts(),
+            "largest-accounts requires the indexer to have an unfiltered [programs] filter"
+        );
+        Ok(())
+    }
+
+    /// On the indexer, the largest accounts can belong to any program, and `[supply]` keeps the
+    /// non-circulating member list that the filters read.
+    pub fn check_required_indexer_modules(&self, config: &IndexConfig) -> Result<()> {
+        if !self.enabled {
+            return Ok(());
+        }
+        anyhow::ensure!(
+            config.programs.supports_largest_accounts(),
+            "largest-accounts requires an unfiltered [programs] filter"
+        );
+        anyhow::ensure!(
+            config.supply_enabled(),
+            "largest-accounts requires [supply] enabled = true"
+        );
+        Ok(())
+    }
 }
 
 #[derive(Deserialize, Debug, Clone)]
@@ -574,30 +623,28 @@ impl IndexConfig {
         1
     }
 
+    const fn default_cleanup_delay_slots() -> u64 {
+        1
+    }
+
     const fn default_cleanup_batch_size() -> usize {
         500
     }
 
-    /// Smallest configured prune interval among the enabled largest-accounts
-    /// sections; `None` when neither section is enabled.
-    pub fn largest_accounts_prune_interval_slots(&self) -> Option<u64> {
-        [
-            self.largest_accounts
-                .as_ref()
-                .filter(|config| config.enabled)
-                .map(|config| config.prune_interval_slots),
-            self.token_largest_accounts
-                .as_ref()
-                .filter(|config| config.enabled)
-                .map(|config| config.prune_interval_slots),
-        ]
-        .into_iter()
-        .flatten()
-        .min()
-    }
-
     pub fn supply_enabled(&self) -> bool {
         self.supply.as_ref().is_some_and(|supply| supply.enabled)
+    }
+
+    pub fn largest_accounts_enabled(&self) -> bool {
+        self.largest_accounts
+            .as_ref()
+            .is_some_and(|gla| gla.enabled)
+    }
+
+    pub fn token_largest_accounts_enabled(&self) -> bool {
+        self.token_largest_accounts
+            .as_ref()
+            .is_some_and(|gtla| gtla.enabled)
     }
 
     pub fn mint_cache_enabled(&self) -> bool {
@@ -800,16 +847,14 @@ pub struct ApiConfig {
     /// `[supply]` section.
     #[serde(default)]
     pub supply: Option<MethodSection>,
-    /// The API serves `getLargestAccounts` when this section is present with
-    /// `enabled = true`. Must match the indexer's `[largest-accounts]` state
-    /// (the nodes are co-deployed).
+    /// The API serves `getLargestAccounts` when this section is present with `enabled = true`.
+    /// Enable it only with the indexer's `[largest-accounts]`. Requires `[supply]`.
     #[serde(rename = "largest-accounts", default)]
-    pub largest_accounts: Option<MethodSection>,
-    /// The API serves `getTokenLargestAccounts` when this section is present
-    /// with `enabled = true`. Must match the indexer's
-    /// `[token-largest-accounts]` state.
+    pub largest_accounts: Option<LargestAccountsConfig>,
+    /// The API serves `getTokenLargestAccounts` when this section is present with
+    /// `enabled = true`. Enable it only with the indexer's `[token-largest-accounts]`.
     #[serde(rename = "token-largest-accounts", default)]
-    pub token_largest_accounts: Option<MethodSection>,
+    pub token_largest_accounts: Option<TokenLargestAccountsConfig>,
     /// The API gRPC feed: blocks with accounts at processed commitment. Required by
     /// `[processed-accounts]` and `[mint-cache]`.
     #[serde(default)]
@@ -822,10 +867,43 @@ pub struct ApiConfig {
     /// and the indexer's `[mint-cache]`.
     #[serde(rename = "mint-cache", default)]
     pub mint_cache: Option<MintCacheConfig>,
+    /// Bounds how many full scans of the listed big mints run at once. See
+    /// `modules::big_mint_scans` in the API.
+    #[serde(rename = "big-mint-scans", default)]
+    pub big_mint_scans: Option<BigMintScansConfig>,
     /// Serves getVoteAccounts from `epoch_stakes`. Set it together with the indexer's
     /// `[vote-accounts]` section.
     #[serde(rename = "vote-accounts", default)]
     pub vote_accounts: Option<VoteAccountsConfig>,
+}
+
+/// The `[big-mint-scans]` API section. A token gPA on one of `mints` without an owner filter or a
+/// 32-byte delegate filter waits while `max-concurrent` of them run, then runs with the planner
+/// settings.
+#[derive(Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct BigMintScansConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub mints: Vec<PubkeyDef>,
+    #[serde(
+        rename = "max-concurrent",
+        default = "BigMintScansConfig::default_max_concurrent"
+    )]
+    pub max_concurrent: usize,
+    /// `max_parallel_workers_per_gather` for these scans; the server setting when unset.
+    #[serde(rename = "max-parallel-workers", default)]
+    pub max_parallel_workers: Option<u32>,
+    /// Turns plain index scans off for these scans, so the planner uses a bitmap heap scan.
+    #[serde(rename = "bitmap-scan", default)]
+    pub bitmap_scan: bool,
+}
+
+impl BigMintScansConfig {
+    const fn default_max_concurrent() -> usize {
+        2
+    }
 }
 
 /// The Yellowstone gRPC endpoint of the API feed. See `modules::grpc`. The connection knobs
@@ -840,7 +918,7 @@ pub struct ApiGrpcConfig {
     pub endpoint: String,
     /// Sent as the `x-token` header.
     #[serde(rename = "x-token", default)]
-    pub x_token: Option<String>,
+    pub x_token: Option<Redacted<String>>,
     /// Connect and request timeout, in seconds.
     #[serde(default = "ApiGrpcConfig::default_timeout")]
     pub timeout: u64,
@@ -971,7 +1049,9 @@ impl MintCacheConfig {
             "mint-cache requires the [snapshot] section"
         );
         anyhow::ensure!(
-            config.programs.is_program_selected(&LEGACY_TOKEN_PROGRAM_ID)
+            config
+                .programs
+                .is_program_selected(&LEGACY_TOKEN_PROGRAM_ID)
                 && config.programs.is_program_selected(&TOKEN_2022_PROGRAM_ID),
             "mint-cache requires both token programs in the [programs] filter"
         );
@@ -1008,6 +1088,10 @@ pub struct GpaCacheConfig {
     /// back under the cap. Required when `max_bytes_query_cleanup` is set, and
     /// ignored otherwise (no query is pinned without `max_bytes_query_cleanup`).
     pub max_pinned_bytes_ratio: Option<f64>,
+    /// Keeps the cached queries of `grpc_feed_owners` current from the `[grpc]` feed.
+    pub grpc_feed_enabled: bool,
+    /// The programs whose cached queries the gRPC feed keeps current.
+    pub grpc_feed_owners: Vec<Pubkey>,
 }
 
 /// Raw, file-facing shape of [`GpaCacheConfig`]. Deserialized first so we can
@@ -1022,6 +1106,10 @@ struct GpaCacheConfigRaw {
     max_bytes_query_cleanup: Option<usize>,
     #[serde(rename = "max-pinned-bytes-ratio", default)]
     max_pinned_bytes_ratio: Option<f64>,
+    #[serde(rename = "grpc-feed-enabled", default)]
+    grpc_feed_enabled: bool,
+    #[serde(rename = "grpc-feed-owners", default)]
+    grpc_feed_owners: Vec<PubkeyDef>,
 }
 
 impl TryFrom<GpaCacheConfigRaw> for GpaCacheConfig {
@@ -1043,12 +1131,55 @@ impl TryFrom<GpaCacheConfigRaw> for GpaCacheConfig {
             ));
         }
 
+        let grpc_feed_owners: Vec<Pubkey> = raw.grpc_feed_owners.into_iter().map(|o| o.0).collect();
+        if raw.grpc_feed_enabled && grpc_feed_owners.is_empty() {
+            return Err("`grpc-feed-owners` must list at least one program when `grpc-feed-enabled` is true".to_string());
+        }
+        // Token-program `jsonParsed` needs mint data, which the feed does not encode.
+        if let Some(owner) = grpc_feed_owners
+            .iter()
+            .find(|owner| crate::utils::token::is_token_program(owner))
+        {
+            return Err(format!(
+                "`grpc-feed-owners` does not support the token program {owner}"
+            ));
+        }
+
         Ok(Self {
             max_total_bytes: raw.max_total_bytes,
             min_bytes_per_query: raw.min_bytes_per_query,
             max_bytes_query_cleanup: raw.max_bytes_query_cleanup,
             max_pinned_bytes_ratio: raw.max_pinned_bytes_ratio,
+            grpc_feed_enabled: raw.grpc_feed_enabled,
+            grpc_feed_owners,
         })
+    }
+}
+
+impl GpaCacheConfig {
+    /// The owners the gRPC feed keeps current; empty when the feed is disabled.
+    pub fn feed_owners(&self) -> &[Pubkey] {
+        if self.grpc_feed_enabled {
+            &self.grpc_feed_owners
+        } else {
+            &[]
+        }
+    }
+
+    /// The gRPC feed needs `[grpc]` and the slot syncronizer, which applies each slot before publishing it.
+    pub fn check_required_api_modules(&self, config: &ApiConfig) -> Result<()> {
+        if !self.grpc_feed_enabled {
+            return Ok(());
+        }
+        anyhow::ensure!(
+            config.grpc_enabled(),
+            "gpa-cache grpc-feed-enabled requires [grpc] enabled = true"
+        );
+        anyhow::ensure!(
+            config.slot_syncronizer.enabled,
+            "gpa-cache grpc-feed-enabled requires [slot-syncronizer] enabled = true"
+        );
+        Ok(())
     }
 }
 
@@ -1650,8 +1781,24 @@ impl ApiConfig {
         self.mint_cache.as_ref().is_some_and(|mints| mints.enabled)
     }
 
+    pub fn largest_accounts_enabled(&self) -> bool {
+        self.largest_accounts
+            .as_ref()
+            .is_some_and(|gla| gla.enabled)
+    }
+
+    pub fn token_largest_accounts_enabled(&self) -> bool {
+        self.token_largest_accounts
+            .as_ref()
+            .is_some_and(|gtla| gtla.enabled)
+    }
+
     pub fn grpc_enabled(&self) -> bool {
         self.grpc.as_ref().is_some_and(|grpc| grpc.enabled)
+    }
+
+    pub fn gpa_cache_feed_enabled(&self) -> bool {
+        self.gpa_cache.as_ref().is_some_and(|c| c.grpc_feed_enabled)
     }
 }
 
@@ -1982,7 +2129,10 @@ url = "postgres://localhost/cloudbreak"
             ))
             .unwrap();
             let err = check(&config, section).unwrap_err().to_string();
-            assert!(err.contains("slot-syncronizer") && err.contains(section), "{err}");
+            assert!(
+                err.contains("slot-syncronizer") && err.contains(section),
+                "{err}"
+            );
         }
     }
 
@@ -1990,8 +2140,7 @@ url = "postgres://localhost/cloudbreak"
     fn grpc_consumers_require_grpc() {
         for section in ["processed-accounts", "mint-cache"] {
             for grpc in ["", "[grpc]\nenabled = false\nendpoint = \"http://grpc\"\n"] {
-                let config =
-                    api_config(&format!("{grpc}\n[{section}]\nenabled = true\n")).unwrap();
+                let config = api_config(&format!("{grpc}\n[{section}]\nenabled = true\n")).unwrap();
                 let err = check(&config, section).unwrap_err().to_string();
                 assert!(err.contains("[grpc]") && err.contains(section), "{err}");
             }
@@ -2007,7 +2156,10 @@ url = "postgres://localhost/cloudbreak"
         assert!(config.grpc_enabled());
         let grpc = config.grpc.as_ref().unwrap();
         assert_eq!(grpc.endpoint, "http://grpc");
-        assert_eq!(grpc.x_token.as_deref(), Some("t"));
+        assert_eq!(
+            grpc.x_token.as_ref().map(|t| t.expose().as_str()),
+            Some("t")
+        );
         let indexer = grpc.to_grpc_config();
         assert_eq!((indexer.timeout, indexer.max_grpc_errors), (60, 1));
         assert_eq!(indexer.reconnect_give_up, Duration::from_secs(600));
@@ -2030,11 +2182,84 @@ url = "postgres://localhost/cloudbreak"
     }
 
     #[test]
+    fn big_mint_scans_defaults_and_keys() {
+        assert!(api_config("").unwrap().big_mint_scans.is_none());
+        let scans = api_config("[big-mint-scans]\n")
+            .unwrap()
+            .big_mint_scans
+            .unwrap();
+        assert!(!scans.enabled && scans.mints.is_empty() && !scans.bitmap_scan);
+        assert_eq!(
+            (scans.max_concurrent, scans.max_parallel_workers),
+            (2, None)
+        );
+
+        let mint = Pubkey::new_from_array([7; 32]);
+        let scans = api_config(&format!(
+            "[big-mint-scans]\nenabled = true\nmints = [\"{mint}\"]\nmax-concurrent = 4\n\
+             max-parallel-workers = 0\nbitmap-scan = true\n"
+        ))
+        .unwrap()
+        .big_mint_scans
+        .unwrap();
+        assert!(scans.enabled && scans.bitmap_scan);
+        assert_eq!(scans.mints.iter().map(|m| m.0).collect::<Vec<_>>(), [mint]);
+        assert_eq!(
+            (scans.max_concurrent, scans.max_parallel_workers),
+            (4, Some(0))
+        );
+
+        let err = api_config("[big-mint-scans]\nunknown = 2\n")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("unknown field"), "{err}");
+    }
+
+    #[test]
     fn mint_cache_defaults_and_gate() {
         let config = api_config("[mint-cache]\nenabled = true\n").unwrap();
         assert!(config.mint_cache_enabled());
         let config = api_config("[mint-cache]\nenabled = false\n").unwrap();
         assert!(!config.mint_cache_enabled());
+    }
+
+    const GPA_CACHE: &str = "[gpa-cache]\nmax-total-bytes = 1000\nmin-bytes-per-query = 10\n";
+    const VOTE: &str = "Vote111111111111111111111111111111111111111";
+
+    #[test]
+    fn gpa_cache_feed_parses_and_is_off_by_default() {
+        let config = api_config(GPA_CACHE).unwrap();
+        assert!(!config.gpa_cache_feed_enabled());
+        assert!(config.gpa_cache.unwrap().feed_owners().is_empty());
+
+        let extra =
+            format!("{GPA_CACHE}grpc-feed-enabled = true\ngrpc-feed-owners = [\"{VOTE}\"]\n");
+        let config = api_config(&extra).unwrap();
+        assert!(config.gpa_cache_feed_enabled());
+        let owners = config.gpa_cache.as_ref().unwrap().feed_owners().to_vec();
+        assert_eq!(owners, vec![Pubkey::from_str(VOTE).unwrap()]);
+    }
+
+    #[test]
+    fn gpa_cache_feed_rejects_no_owners_and_token_programs() {
+        assert!(api_config(&format!("{GPA_CACHE}grpc-feed-enabled = true\n")).is_err());
+        let token = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
+        let extra =
+            format!("{GPA_CACHE}grpc-feed-enabled = true\ngrpc-feed-owners = [\"{token}\"]\n");
+        assert!(api_config(&extra).is_err());
+    }
+
+    #[test]
+    fn gpa_cache_feed_requires_grpc_and_the_slot_syncronizer() {
+        let feed =
+            format!("{GPA_CACHE}grpc-feed-enabled = true\ngrpc-feed-owners = [\"{VOTE}\"]\n");
+        let config = api_config(&feed).unwrap();
+        let gpa_cache = config.gpa_cache.as_ref().unwrap();
+        assert!(gpa_cache.check_required_api_modules(&config).is_err());
+
+        let config = api_config(&format!("{feed}[grpc]\nenabled = true\n")).unwrap();
+        let gpa_cache = config.gpa_cache.as_ref().unwrap();
+        assert!(gpa_cache.check_required_api_modules(&config).is_ok());
     }
 
     #[test]
@@ -2076,5 +2301,109 @@ url = "postgres://localhost/cloudbreak"
         let off = VoteAccountsConfig { enabled: false };
         config.programs.include = vec![PubkeyDef(STAKE_PROGRAM_ID)];
         off.check_required_indexer_modules(&config).unwrap();
+    }
+
+    #[test]
+    fn indexer_largest_accounts_sections_check_the_programs_filter() {
+        use crate::utils::token::{LEGACY_TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID};
+        let mut config: IndexConfig = toml::from_str(&format!(
+            "{}\n[token-largest-accounts]\nenabled = true\n[largest-accounts]\nenabled = true\n",
+            include_str!("../../../example.cloudbreak.index.toml")
+        ))
+        .unwrap();
+        assert!(config.token_largest_accounts_enabled() && config.largest_accounts_enabled());
+        let gtla = config.token_largest_accounts.clone().unwrap();
+        let gla = config.largest_accounts.clone().unwrap();
+        // The example filters [programs] to Stake.
+        let err = gtla
+            .check_required_indexer_modules(&config)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("both token programs"), "{err}");
+        let err = gla
+            .check_required_indexer_modules(&config)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("unfiltered"), "{err}");
+        config.programs.include = vec![
+            PubkeyDef(LEGACY_TOKEN_PROGRAM_ID),
+            PubkeyDef(TOKEN_2022_PROGRAM_ID),
+        ];
+        gtla.check_required_indexer_modules(&config).unwrap();
+        assert!(gla.check_required_indexer_modules(&config).is_err());
+        config.programs = AccountSelectorConfig::default();
+        let err = gla
+            .check_required_indexer_modules(&config)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("[supply]"), "{err}");
+        config.supply = Some(SupplyConfig {
+            enabled: true,
+            hot_accounts: SupplyConfig::default_hot_accounts(),
+        });
+        gla.check_required_indexer_modules(&config).unwrap();
+    }
+
+    #[test]
+    fn api_largest_accounts_sections_check_supply_and_the_indexer_programs() {
+        use crate::utils::token::{LEGACY_TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID};
+        let unfiltered = AccountSelectorConfig::default();
+        let tokens = AccountSelectorConfig {
+            include: vec![
+                PubkeyDef(LEGACY_TOKEN_PROGRAM_ID),
+                PubkeyDef(TOKEN_2022_PROGRAM_ID),
+            ],
+            ..Default::default()
+        };
+        let stake = AccountSelectorConfig {
+            include: vec![PubkeyDef(STAKE_PROGRAM_ID)],
+            ..Default::default()
+        };
+
+        let config = api_config("[largest-accounts]\nenabled = true\n").unwrap();
+        let gla = config.largest_accounts.clone().unwrap();
+        let err = gla
+            .check_required_api_modules(&config, &unfiltered)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("[supply]"), "{err}");
+        let config =
+            api_config("[largest-accounts]\nenabled = true\n[supply]\nenabled = true\n").unwrap();
+        gla.check_required_api_modules(&config, &unfiltered)
+            .unwrap();
+        let err = gla
+            .check_required_api_modules(&config, &tokens)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("unfiltered"), "{err}");
+
+        let gtla = TokenLargestAccountsConfig { enabled: true };
+        gtla.check_required_api_modules(&tokens).unwrap();
+        gtla.check_required_api_modules(&unfiltered).unwrap();
+        let err = gtla
+            .check_required_api_modules(&stake)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("both token programs"), "{err}");
+
+        // A disabled section checks nothing.
+        let off = TokenLargestAccountsConfig { enabled: false };
+        off.check_required_api_modules(&stake).unwrap();
+        let off = LargestAccountsConfig { enabled: false };
+        off.check_required_api_modules(&config, &stake).unwrap();
+    }
+
+    #[test]
+    fn largest_accounts_sections_take_only_enabled() {
+        for section in ["token-largest-accounts", "largest-accounts"] {
+            let toml = format!(
+                "{}\n[{section}]\nenabled = true\ntracked-mints = []\n",
+                include_str!("../../../example.cloudbreak.index.toml")
+            );
+            let err = toml::from_str::<IndexConfig>(&toml)
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("unknown field"), "{err}");
+        }
     }
 }

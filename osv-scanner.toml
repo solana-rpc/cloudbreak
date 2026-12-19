@@ -1,0 +1,51 @@
+# OSV ignores, read by OpenSSF Scorecard. It holds every deny.toml advisory ignore (scripts/test_advisory_ignores.py checks it),
+# plus advisories that cargo deny does not report.
+# Each entry is an advisory with no fix we can take, or a crate that is never built.
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2025-0052"
+reason = "async-std is discontinued; it only runs the migration CLI main"
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0441"
+reason = "pin-utils is unmaintained; pulled only by async-std in the migration CLI"
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2025-0141"
+reason = "bincode 1.x is unmaintained; Agave's wire format needs it"
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0542"
+reason = "humantime is unmaintained; used for config durations"
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0543"
+reason = "chrono is unmaintained; used for timestamps"
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0620"
+reason = "curve25519-dalek AVX-512 backend builds on nightly only; the toolchain is stable"
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2025-0161"
+reason = "libsecp256k1 is unmaintained; pulled by Agave precompiles and syscalls"
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2024-0436"
+reason = "paste is unmaintained; build-time proc macro pulled by ark-ff in Agave"
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0186"
+reason = "memmap2 0.5 is pulled by solana-genesis-config in Agave; no fixed 0.5 release"
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0459"
+reason = "libsqlite3-sys is in Cargo.lock for an optional sqlx driver that is never built"
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2023-0071"
+reason = "rsa is in Cargo.lock for an optional sqlx driver that is never built"
+
+[[IgnoredVulns]]
+id = "GHSA-c38w-74pg-36hr"
+reason = "GitHub alias of RUSTSEC-2023-0071 (rsa, never built)"

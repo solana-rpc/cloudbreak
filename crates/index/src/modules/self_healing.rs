@@ -11,7 +11,10 @@ use sea_orm::DatabaseConnection;
 use std::{
     collections::{BTreeSet, HashSet},
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 use tokio::{sync::mpsc::Receiver, task::JoinHandle};
@@ -41,6 +44,9 @@ pub struct SelfHealingState {
     /// carry no chain data and therefore can not bridge the walk back to them (see
     /// [`SlotFinalizer::enqueue_gap_boundary`]).
     pub gap_boundaries: Arc<Mutex<BTreeSet<u64>>>,
+    filling: Arc<AtomicBool>,
+    /// Gap slots a repair has written or is writing; the live copy of these is skipped.
+    claimed: Arc<Mutex<HashSet<u64>>>,
     pub finalizer: SlotFinalizer,
     pub supply_tracker: SupplyTracker,
 }
@@ -56,6 +62,8 @@ impl SelfHealingState {
             last_blockhash_received: Arc::new(Mutex::new(String::new())),
             gaps_list: Arc::new(Mutex::new(Vec::new())),
             gap_boundaries: Arc::new(Mutex::new(BTreeSet::new())),
+            filling: Arc::new(AtomicBool::new(false)),
+            claimed: Arc::new(Mutex::new(HashSet::new())),
             finalizer,
             supply_tracker,
         }
@@ -72,10 +80,10 @@ impl SelfHealingState {
     }
 
     fn remove_slot_from_gaps_list(&self, slot: u64) {
-        self.gaps_list
-            .lock()
-            .expect("Failed to lock gaps_list")
-            .retain(|s| *s != slot);
+        let mut gaps = self.gaps_list.lock().expect("Failed to lock gaps_list");
+        let mut claimed = self.claimed.lock().expect("Failed to lock claimed");
+        gaps.retain(|s| *s != slot);
+        claimed.remove(&slot);
     }
 
     /// Checks whether `slot` continues the chain from the last block we received.
@@ -88,13 +96,16 @@ impl SelfHealingState {
     ///
     /// An out of order block (`slot <= last_slot_received`) does not move the last received slot
     /// or blockhash, so the next block is still compared against the newest block we have.
+    ///
+    /// Returns `None` when a repair owns the slot and the live copy must be skipped, and
+    /// `Some(true)` for a late gap slot this live write claimed (see [`Self::resume_after_late_block`]).
     pub async fn check_slot_gap(
         &self,
         slot: u64,
         blockhash: &str,
         parent_slot: u64,
         parent_blockhash: &str,
-    ) {
+    ) -> Option<bool> {
         let last_slot_received = *self
             .last_slot_received
             .lock()
@@ -107,10 +118,13 @@ impl SelfHealingState {
                 last_slot_received
             );
 
-            // If we had added the slot to the gaps list, remove it
-            self.remove_slot_from_gaps_list(slot);
-
-            return;
+            // Claim a gap slot unless a repair holds it; it leaves the gaps list after the write
+            let gaps = self.gaps_list.lock().expect("Failed to lock gaps_list");
+            let mut claimed = self.claimed.lock().expect("Failed to lock claimed");
+            if !gaps.contains(&slot) {
+                return Some(false);
+            }
+            return claimed.insert(slot).then_some(true);
         }
 
         if last_slot_received != 0 && slot > last_slot_received + 1 {
@@ -174,6 +188,38 @@ impl SelfHealingState {
             .last_blockhash_received
             .lock()
             .expect("Failed to lock last_blockhash_received") = blockhash.to_owned();
+
+        Some(false)
+    }
+
+    fn no_gaps_left(&self) -> bool {
+        self.gaps_list
+            .lock()
+            .expect("Failed to lock gaps_list")
+            .is_empty()
+            && !self.filling.load(Ordering::SeqCst)
+    }
+
+    /// Whether `slot` is still waiting for repair, which includes a late gap slot being written.
+    pub fn is_gap_slot(&self, slot: u64) -> bool {
+        self.gaps_list
+            .lock()
+            .expect("Failed to lock gaps_list")
+            .contains(&slot)
+    }
+
+    /// Releases a late gap slot after its write and resumes if it closed the last gap.
+    pub async fn resume_after_late_block(&self, slot: u64) {
+        self.remove_slot_from_gaps_list(slot);
+        if !self.no_gaps_left() {
+            return;
+        }
+        self.gap_boundaries
+            .lock()
+            .expect("Failed to lock gap_boundaries")
+            .clear();
+        self.supply_tracker.finish_gap();
+        self.finalizer.resume().await;
     }
 
     /// Starts a separate task that periodically repairs confirmed slot gaps out of incremental snapshots.
@@ -226,6 +272,7 @@ impl SelfHealingState {
 
                 if confirmed_gaps_list.is_empty() {
                     // No gaps pending: make sure finalization is resumed (no-op if it was not paused).
+                    self.supply_tracker.finish_gap();
                     self.finalizer.resume().await;
                     continue;
                 }
@@ -351,6 +398,7 @@ impl SelfHealingState {
                     continue;
                 }
 
+                self.filling.store(true, Ordering::SeqCst);
                 let (handle, mut rx) = match download_and_process_snapshot_for_gap_filling(
                     snapshot_pair,
                     snapshot_config,
@@ -358,6 +406,7 @@ impl SelfHealingState {
                 ) {
                     Ok((handle, rx)) => (handle, rx),
                     Err(e) => {
+                        self.filling.store(false, Ordering::SeqCst);
                         tracing::warn!(
                             "Failed to start snapshot processing for gap filling, waiting for next iteration (error: {:?})",
                             e
@@ -370,6 +419,17 @@ impl SelfHealingState {
                 let mut repaired_slots: HashSet<u64> = HashSet::new();
                 while let Some(update_block) = rx.recv().await {
                     let slot = update_block.slot;
+
+                    // Skip a slot the live stream already took; otherwise claim it for this repair
+                    let taken_live = {
+                        let gaps = self.gaps_list.lock().expect("Failed to lock gaps_list");
+                        let mut claimed = self.claimed.lock().expect("Failed to lock claimed");
+                        !gaps.contains(&slot) || !claimed.insert(slot)
+                    };
+                    if taken_live {
+                        repaired_slots.insert(slot);
+                        continue;
+                    }
 
                     // Write the repaired block's accounts and record it in the finalizer map.
                     crate::modules::save_block::save_block(
@@ -437,6 +497,9 @@ impl SelfHealingState {
                     elapsed,
                     covered_gaps_list
                 );
+
+                // Clear `filling` first so a late write that ends now can resume on its own
+                self.filling.store(false, Ordering::SeqCst);
 
                 // If every gap has been repaired, resume finalization
                 let gaps_remaining = !self

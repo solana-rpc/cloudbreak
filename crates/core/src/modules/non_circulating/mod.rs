@@ -33,7 +33,7 @@
 //!
 //! # Runtime model
 //!
-//! Enabled when `[largest-accounts]` or `[supply]` is on. The snapshot pass
+//! Enabled when `[supply]` is on. The snapshot pass
 //! seeds every stake and pinned account and the Clock sysvar through
 //! `seed_account`. `finish_bootstrap` evaluates every entry once, builds the
 //! expiry sets and the running sum, and flips Live. Before Live the tracker
@@ -44,8 +44,6 @@
 //! stake-owned or pinned account is parsed and replaces its entry, and any
 //! other write to a pubkey already in the map turns the entry into a tombstone.
 //! A membership flip moves the pubkey between the sets and the running sum.
-//! GLA reads the post-block membership through `is_non_circulating` and gets
-//! the expiries the block did not write as `StakeBlock::expired`.
 //!
 //! # Newest slot wins
 //!
@@ -153,7 +151,7 @@ impl StakeEntry {
     }
 }
 
-/// What one block did to the stake map, consumed by the supply tracker and GLA.
+/// What one block did to the stake map, consumed by the supply tracker.
 #[derive(Debug, Default)]
 pub struct StakeBlock {
     /// The summed lamport delta over every pubkey in `handled`.
@@ -161,19 +159,8 @@ pub struct StakeBlock {
     /// The pubkeys whose previous balance came from the map. The supply
     /// tracker skips them.
     pub handled: HashSet<Pubkey>,
-    /// Members whose lockup the block's clock expired, with their lamports.
-    /// They were not written in the block, so GLA moves them itself.
-    pub expired: Vec<(Pubkey, u64)>,
     /// True when any account joined or left, so the member list is re-persisted.
     pub members_changed: bool,
-}
-
-/// One member's balance at a slot, as GLA's bootstrap class seed reads it.
-#[derive(Clone, Debug)]
-pub struct NonCirculatingBalance {
-    pub pubkey: Pubkey,
-    pub slot: u64,
-    pub lamports: u64,
 }
 
 /// An O(1) copy of the tracker state for the debug endpoint, plus the heads of

@@ -1,0 +1,46 @@
+name: Response differs from the reference
+description: Cloudbreak returns a different result than Agave or the previous Cloudbreak release for the same request.
+labels: [compatibility]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Cloudbreak version
+      description: The `solana-core` string that `getVersion` returns.
+    validations:
+      required: true
+  - type: input
+    id: reference
+    attributes:
+      label: Reference
+      description: What you compared with, for example an Agave node (with its version) or a previous Cloudbreak release.
+    validations:
+      required: true
+  - type: textarea
+    id: request
+    attributes:
+      label: Request
+      description: The exact JSON-RPC request, including commitment and `minContextSlot` if set.
+      render: json
+    validations:
+      required: true
+  - type: textarea
+    id: cloudbreak-response
+    attributes:
+      label: Cloudbreak response
+      description: Include `context.slot`. Shorten large results to the part that differs.
+      render: json
+    validations:
+      required: true
+  - type: textarea
+    id: reference-response
+    attributes:
+      label: Reference response
+      render: json
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: Notes
+      description: Does it happen every time? Do the two responses have the same slot?

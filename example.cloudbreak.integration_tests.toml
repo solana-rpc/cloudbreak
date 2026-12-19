@@ -7,7 +7,7 @@ url = "http://localhost:4001"
 name = "rpc2 example"
 
 [benchmark]
-target_rps = 5.0
+target_rps = 5.0  # or a list of load levels, each run for duration_secs: [5.0, 20.0]
 max_in_flight = 100
 duration_secs = 100
 timeout_secs = 60
@@ -32,7 +32,8 @@ path = "crates/integration_tests/gpa_benchmark_requests.json"
 # # If set it will filter the requests by the encoding, if empty it will return all encodings
 # # "base64" | "base58" | "base64+zstd" | "jsonParsed"
 # encoding = "jsonParsed"
-# pool_dedicated = "liquid"  # Value for the `pool_dedicated` VictoriaLogs filter; omit for no constraint
+# pool_dedicated = "example-pool"  # Optional `pool_dedicated` filter; omit to read all traffic
+# backend = "example-backend"      # Optional `b_end` filter; omit to read all traffic
 # inject_context = true  # On no-context mismatch, re-sends with withContext:true and slot compensation before deciding
 # window_seconds = 30    # Trailing window in seconds; takes precedence over `minutes` (use for simulateTransaction: keeps replayed blockhashes fresh)
 # poll_interval_secs = 5 # How often the background fetcher re-queries VictoriaLogs
@@ -117,3 +118,17 @@ min_request_account_count = 0
 # enabled        = true
 # retry_after_ms = 200
 # save_rescued   = false
+
+# Optional extra traffic at the same time as the main stream.
+# `checked` streams are compared with rpc2; `load` streams go to rpc1 only.
+# [[streams]]
+# request_type = "get-account-info"
+# target_rps = 50.0
+# mode = "load"
+# source = { type = "json_file", path = "account_requests.json" }
+
+# Optional metadata for report.json / report.md (written on every run).
+# [report]
+# output_dir = "integration_test_report"
+# environment = "Optional free text about the test machines"
+# rpc1 = { api = "cloudbreak.api.toml", indexer = "cloudbreak.index.toml", migration = "cloudbreak.migration.toml" }

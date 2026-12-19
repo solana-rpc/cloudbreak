@@ -145,7 +145,8 @@ struct Bucket {
 /// Keys waiting to be cleaned, held per finalized slot.
 ///
 /// A drain takes the oldest `interval_slots` slots and nothing else, so one statement's size is
-/// bounded by the window, not by how long the last drain ran. A key touched in a slot outside
+/// bounded by the window, not by how long the last drain ran. The newest `delay_slots` slots
+/// never drain, so an API read that lags the finalized slot still finds the rows they supersede. A key touched in a slot outside
 /// the window keeps its own cutoff there and drains in a later round.
 pub(crate) struct Pending {
     slots: BTreeMap<u64, Bucket>,
@@ -155,10 +156,11 @@ pub(crate) struct Pending {
     enqueued_since_drain: u64,
     last_drain_slot: Option<u64>,
     interval_slots: u64,
+    delay_slots: u64,
 }
 
 impl Pending {
-    pub(crate) fn new(interval_slots: u64) -> Self {
+    pub(crate) fn new(interval_slots: u64, delay_slots: u64) -> Self {
         Self {
             slots: BTreeMap::new(),
             in_flight_stamp: None,
@@ -166,6 +168,7 @@ impl Pending {
             enqueued_since_drain: 0,
             last_drain_slot: None,
             interval_slots,
+            delay_slots,
         }
     }
 
@@ -200,14 +203,15 @@ impl Pending {
         coalesced
     }
 
-    /// Takes the oldest `interval_slots` slots, merged and split by SQL form.
+    /// Takes the oldest `interval_slots` slots, short of the newest `delay_slots`, merged and
+    /// split by SQL form.
     pub(crate) fn take_window(&mut self) -> Taken {
-        let window: Vec<u64> = self
-            .slots
-            .keys()
-            .copied()
-            .take(self.interval_slots as usize)
-            .collect();
+        // Every queued slot, oldest first.
+        let mut window: Vec<u64> = self.slots.keys().copied().collect();
+        // Drop the newest `delay_slots`: they stay queued for a later drain.
+        window.truncate(window.len().saturating_sub(self.delay_slots as usize));
+        // Of the rest, the drain takes only the oldest `interval_slots`.
+        window.truncate(self.interval_slots as usize);
 
         let mut merged: HashMap<CleanupKey, u64> = HashMap::new();
         let mut stamp: Option<u64> = None;
@@ -281,14 +285,14 @@ impl Pending {
         let span = self
             .high_water
             .saturating_sub(self.last_drain_slot.unwrap_or(self.high_water));
-        self.slots.len() as u64 >= self.interval_slots
+        self.slots.len() as u64 >= self.interval_slots + self.delay_slots
             || self.enqueued_since_drain >= self.interval_slots
             || span >= self.interval_slots
     }
 
-    /// `true` while at least one full window is still queued.
+    /// `true` while at least one full window is still queued past the delay.
     pub(crate) fn has_backlog(&self) -> bool {
-        self.slots.len() as u64 >= self.interval_slots
+        self.slots.len() as u64 >= self.interval_slots + self.delay_slots
     }
 
     pub(crate) fn note_drain(&mut self) {
@@ -363,7 +367,7 @@ pub(crate) mod tests {
 
     #[test]
     fn enqueue_twice_merges_cutoff_by_max() {
-        let mut pending = Pending::new(1);
+        let mut pending = Pending::new(1, 0);
         let key = routed(1, 1);
         pending.enqueue(100, &[(key, 100)]);
         pending.enqueue(120, &[(key, 120)]);
@@ -372,7 +376,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_lower_cutoff_after_a_higher_one_is_absorbed() {
-        let mut pending = Pending::new(1);
+        let mut pending = Pending::new(1, 0);
         let key = routed(1, 1);
         pending.enqueue(120, &[(key, 120)]);
         // A repaired slot finalizing below the frontier must not lower the bound.
@@ -409,7 +413,7 @@ pub(crate) mod tests {
 
     #[test]
     fn close_then_reopen_merges_to_the_reopen_cutoff() {
-        let mut pending = Pending::new(1);
+        let mut pending = Pending::new(1, 0);
         let key = routed(1, 1);
         pending.enqueue(100, &[(key, 101)]);
         pending.enqueue(120, &[(key, 120)]);
@@ -500,7 +504,7 @@ pub(crate) mod tests {
 
     #[test]
     fn take_window_splits_by_form_and_empties_the_map() {
-        let mut pending = Pending::new(1);
+        let mut pending = Pending::new(1, 0);
         pending.enqueue(100, &[(routed(1, 1), 100), (unrouted(2), 100)]);
 
         let taken = pending.take_window();
@@ -515,7 +519,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_drain_takes_only_the_configured_slot_window() {
-        let mut pending = Pending::new(2);
+        let mut pending = Pending::new(2, 0);
         pending.enqueue(100, &[(routed(1, 1), 100)]);
         pending.enqueue(101, &[(routed(1, 2), 101)]);
         pending.enqueue(102, &[(routed(1, 3), 102)]);
@@ -534,7 +538,7 @@ pub(crate) mod tests {
 
     #[test]
     fn routed_keys_come_out_grouped_by_owner() {
-        let mut pending = Pending::new(1);
+        let mut pending = Pending::new(1, 0);
         pending.enqueue(
             100,
             &[
@@ -563,7 +567,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_key_in_two_slots_of_one_window_merges_to_the_higher_cutoff() {
-        let mut pending = Pending::new(2);
+        let mut pending = Pending::new(2, 0);
         let key = routed(1, 1);
         pending.enqueue(100, &[(key, 100)]);
         pending.enqueue(101, &[(key, 101)]);
@@ -576,7 +580,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_key_outside_the_window_keeps_its_own_cutoff() {
-        let mut pending = Pending::new(1);
+        let mut pending = Pending::new(1, 0);
         let key = routed(1, 1);
         pending.enqueue(100, &[(key, 100)]);
         pending.enqueue(101, &[(key, 101)]);
@@ -591,7 +595,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_failed_window_returns_to_its_slot_and_drains_first() {
-        let mut pending = Pending::new(1);
+        let mut pending = Pending::new(1, 0);
         pending.enqueue(100, &[(routed(1, 1), 100)]);
         pending.enqueue(101, &[(routed(1, 2), 101)]);
 
@@ -605,7 +609,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_backlog_keeps_the_drainer_awake() {
-        let mut pending = Pending::new(10);
+        let mut pending = Pending::new(10, 0);
         for slot in 100..140u64 {
             pending.enqueue(slot, &[(routed(1, (slot % 250) as u8), slot)]);
         }
@@ -619,7 +623,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_key_retouched_during_a_drain_stays_queued() {
-        let mut pending = Pending::new(1);
+        let mut pending = Pending::new(1, 0);
         let key = routed(1, 1);
         pending.enqueue(100, &[(key, 100)]);
         let taken = pending.take_window();
@@ -634,7 +638,7 @@ pub(crate) mod tests {
 
     #[test]
     fn reinsert_after_failure_loses_no_key_and_merges_a_retouched_key() {
-        let mut pending = Pending::new(1);
+        let mut pending = Pending::new(1, 0);
         let key = routed(1, 1);
         let other = routed(1, 2);
         pending.enqueue(100, &[(key, 100), (other, 100)]);
@@ -654,7 +658,7 @@ pub(crate) mod tests {
 
     #[test]
     fn lag_is_zero_when_empty_and_counts_a_drain_in_flight() {
-        let mut pending = Pending::new(1);
+        let mut pending = Pending::new(1, 0);
         assert_eq!(pending.lag_slots(), 0);
 
         pending.enqueue(100, &[(routed(1, 1), 100)]);
@@ -670,7 +674,7 @@ pub(crate) mod tests {
 
     #[test]
     fn lag_does_not_spike_on_a_repaired_slot_below_the_frontier() {
-        let mut pending = Pending::new(1);
+        let mut pending = Pending::new(1, 0);
         pending.enqueue(1000, &[(routed(1, 1), 1000)]);
         // A repaired slot far below the frontier is stamped with the frontier, not its own slot.
         pending.enqueue(60, &[(routed(1, 2), 60)]);
@@ -679,7 +683,7 @@ pub(crate) mod tests {
 
     #[test]
     fn interval_trigger_fires_on_enqueued_count() {
-        let mut pending = Pending::new(3);
+        let mut pending = Pending::new(3, 0);
         pending.enqueue(100, &[]);
         assert!(!pending.should_drain());
         pending.enqueue(101, &[]);
@@ -690,7 +694,7 @@ pub(crate) mod tests {
 
     #[test]
     fn interval_trigger_fires_on_slot_span_after_a_gap_fill() {
-        let mut pending = Pending::new(10);
+        let mut pending = Pending::new(10, 0);
         pending.enqueue(100, &[]);
         pending.note_drain();
         // One call, but the frontier jumped a whole gap.
@@ -700,7 +704,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_wide_interval_is_not_preempted_by_volume() {
-        let mut pending = Pending::new(1_000);
+        let mut pending = Pending::new(1_000, 0);
         for slot in 100..200u64 {
             pending.enqueue(slot, &[(routed(1, (slot % 250) as u8), slot)]);
         }
@@ -710,10 +714,46 @@ pub(crate) mod tests {
 
     #[test]
     fn zero_key_enqueue_raises_high_water_and_counts_a_slot() {
-        let mut pending = Pending::new(1);
+        let mut pending = Pending::new(1, 0);
         pending.enqueue(100, &[]);
         assert!(pending.should_drain());
         assert_eq!(pending.lag_slots(), 0);
         assert!(pending.is_quiescent());
+    }
+
+    #[test]
+    fn a_delay_waits_for_interval_plus_delay_and_keeps_the_newest_slots() {
+        let mut pending = Pending::new(5, 1);
+        for slot in 100..105u64 {
+            pending.enqueue(slot, &[(routed(1, slot as u8), slot)]);
+        }
+        assert!(!pending.has_backlog(), "five slots, the window needs six");
+
+        pending.enqueue(105, &[(routed(1, 105), 105)]);
+        assert!(pending.should_drain());
+        let taken = pending.take_window();
+        assert_eq!(taken.oldest_slot, 100);
+        assert_eq!(taken.routed.len(), 5, "the oldest five drain");
+        assert_eq!(
+            cutoff_of(&pending, &routed(1, 105)),
+            Some(105),
+            "the newest slot stays"
+        );
+    }
+
+    #[test]
+    fn a_delay_holds_back_the_newest_slots_on_an_early_wake() {
+        let mut pending = Pending::new(1, 2);
+        pending.enqueue(100, &[(routed(1, 1), 100)]);
+        pending.enqueue(101, &[(routed(1, 2), 101)]);
+        assert!(
+            pending.take_window().is_empty(),
+            "both slots are inside the delay"
+        );
+
+        pending.enqueue(102, &[(routed(1, 3), 102)]);
+        let taken = pending.take_window();
+        assert_eq!(taken.oldest_slot, 100);
+        assert_eq!(taken.routed.len(), 1);
     }
 }

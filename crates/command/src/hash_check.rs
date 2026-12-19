@@ -3,20 +3,22 @@
  * Copyright 2025-2026 Triton One Limited. All rights reserved.
  */
 
+use agave_fs::FileInfo;
 use anyhow::{Context, Result};
 use clap::Parser;
-use sea_orm::{ConnectOptions, ConnectionTrait, Database, DbBackend, Statement};
+use cloudbreak_core::utils::secret::connect_database;
+use cloudbreak_core::{AccountSelectorConfig, DatabaseConfig, TryLoadConfig};
+use cloudbreak_snapshot::sidecar::{self, AccountFileData};
+use sea_orm::{ConnectionTrait, DbBackend, Statement};
 use serde::Deserialize;
-use agave_fs::FileInfo;
 use solana_accounts_db::accounts_file::AccountsFile;
 use solana_pubkey::Pubkey;
 use std::{
     collections::HashMap,
     io::Write,
+    ops::ControlFlow,
     path::{Path, PathBuf},
 };
-use cloudbreak_core::{AccountSelectorConfig, DatabaseConfig, TryLoadConfig};
-use cloudbreak_snapshot::sidecar::{self, AccountFileData};
 
 #[derive(Deserialize, Debug)]
 pub struct HashCheckConfig {
@@ -58,7 +60,7 @@ pub async fn run_diff(args: &DiffArgs) -> Result<()> {
     let db_cfg = config
         .database
         .context("snapshot-diff requires a [database] section in the config")?;
-    let db = Database::connect(ConnectOptions::from(db_cfg)).await?;
+    let db = connect_database(db_cfg).await?;
 
     let only_prefix: Option<u16> = match &args.prefix {
         Some(s) => Some(
@@ -299,18 +301,21 @@ fn scan_to_prefix_files(
             );
         }
 
-        let af = AccountsFile::new_for_startup(
+        let af = AccountsFile::open_append_vec(
             FileInfo::new_from_path(&file_data.path)
                 .map_err(|e| anyhow::anyhow!("{:?}: {:?}", file_data.path, e))?,
         )
         .map_err(|e| anyhow::anyhow!("{:?}: {:?}", file_data.path, e))?;
 
         let mut offsets = Vec::new();
-        af.scan_accounts_without_data(|offset, _| offsets.push(offset))
-            .map_err(|e| anyhow::anyhow!("scan: {:?}", e))?;
+        af.scan_accounts_without_data(|offset, _| {
+            offsets.push(offset);
+            ControlFlow::Continue(())
+        })
+        .map_err(|e| anyhow::anyhow!("scan: {:?}", e))?;
 
         for offset in offsets {
-            af.get_stored_account_callback(offset, |account| {
+            let read = af.get_stored_account_callback(offset, |account| {
                 let pubkey = account.pubkey().to_bytes();
                 let pfx = u16::from_be_bytes([pubkey[0], pubkey[1]]);
                 if let Some(target) = only_prefix
@@ -342,6 +347,7 @@ fn scan_to_prefix_files(
                 let _ = w.write_all(&account.lamports.to_le_bytes());
                 let _ = w.write_all(&h);
             });
+            read.map_err(|e| anyhow::anyhow!("Failed to read account at {offset}: {e:?}"))?;
         }
     }
 
@@ -367,7 +373,7 @@ fn load_prefix_deduped(tmp_dir: &Path, prefix: u16) -> Result<HashMap<[u8; 32], 
     let mut deduped: HashMap<[u8; 32], ([u8; 32], u64, u64, u64)> = HashMap::new();
     let data = std::fs::read(&path)?;
 
-    for chunk in data.chunks_exact(88) {
+    for chunk in data.as_chunks::<88>().0 {
         let mut pubkey = [0u8; 32];
         pubkey.copy_from_slice(&chunk[0..32]);
         let slot = u64::from_le_bytes(chunk[32..40].try_into().unwrap());

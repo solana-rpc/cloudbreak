@@ -8,265 +8,218 @@ use std::sync::{Once, OnceLock};
 use cloudbreak_core::IndexConfig;
 pub use cloudbreak_core::metrics::{
     CURRENT_TOKIO_TASKS, GRPC_BUFFER_CHANNEL_SIZE_SENDER, GRPC_ERRORS, GRPC_TIMEOUT_ERRORS,
-    GRPC_TOTAL_UPDATES_RECEIVED, LARGEST_ACCOUNTS_DB_ERRORS, LARGEST_ACCOUNTS_STALE_MINTS,
-    MINT_CACHE_BLOCK_MICROSECONDS, MINT_CACHE_CHANGES_PER_BLOCK, MINT_CACHE_DB_WRITE_ERRORS_TOTAL,
-    MINT_CACHE_ENTRIES, MINT_CACHE_STARTUP_SECONDS, MINT_CACHE_UNCHANGED_WRITES_TOTAL,
-    NON_CIRCULATING_BLOCK_MICROSECONDS, NON_CIRCULATING_CHANGES_TOTAL, NON_CIRCULATING_MEMBERS,
-    SUPPLY_BLOCK_MICROSECONDS, SUPPLY_CACHE_ENTRIES, SUPPLY_CACHE_HITS_TOTAL,
-    SUPPLY_CACHE_MISSES_TOTAL, SUPPLY_DB_MICROSECONDS, SUPPLY_PROBE_MICROSECONDS,
-    SUPPLY_SWEEP_MICROSECONDS, TokioTaskCounterGuard,
+    GRPC_TOTAL_UPDATES_RECEIVED, MINT_CACHE_BLOCK_MICROSECONDS, MINT_CACHE_CHANGES_PER_BLOCK,
+    MINT_CACHE_DB_WRITE_ERRORS_TOTAL, MINT_CACHE_ENTRIES, MINT_CACHE_STARTUP_SECONDS,
+    MINT_CACHE_UNCHANGED_WRITES_TOTAL, NON_CIRCULATING_BLOCK_MICROSECONDS,
+    NON_CIRCULATING_CHANGES_TOTAL, NON_CIRCULATING_MEMBERS, SUPPLY_BLOCK_MICROSECONDS,
+    SUPPLY_CACHE_ENTRIES, SUPPLY_CACHE_HITS_TOTAL, SUPPLY_CACHE_MISSES_TOTAL,
+    SUPPLY_DB_MICROSECONDS, SUPPLY_PROBE_MICROSECONDS, SUPPLY_SWEEP_MICROSECONDS,
+    TokioTaskCounterGuard,
 };
 use prometheus::{Counter, Histogram, HistogramOpts, HistogramVec, IntGauge, Registry};
+use std::sync::LazyLock;
 use tracing::error;
 
 pub static DB_ERRORS_THRESHOLD: OnceLock<f64> = OnceLock::new();
 
-lazy_static::lazy_static! {
-    pub static ref METRICS_REGISTRY: Registry = Registry::new();
+pub static METRICS_REGISTRY: LazyLock<Registry> = LazyLock::new(Registry::new);
 
-    pub static ref BLOCK_PROCESSING: HistogramVec = HistogramVec::new(
-        HistogramOpts::new(
-            "cloudbreak_block_processing",
-            "cloudbreak_block_processing"
-        )
-        .buckets(vec![
-            0.01, // 10ms
-            0.05, // 50ms
-            0.1, // 100ms
-            0.15, // 150ms
-            0.2, // 200ms
-            0.25, // 250ms
-            0.3, // 300ms
-            0.35, // 350ms
-            0.4, // 400ms
-            0.45, // 450ms
-            0.5, // 500ms
-            1.0, // 1s
-            10.0, // 10s
-        ]),
-        &["origin"]
-    ).unwrap();
-
-    pub static ref CHUNK_PROCESSING: HistogramVec = HistogramVec::new(
-        HistogramOpts::new(
-            "cloudbreak_chunk_processing",
-            "cloudbreak_chunk_processing"
-        )
-        .buckets(vec![
-            0.01, // 10ms
-            0.05, // 50ms
-            0.1, // 100ms
-            0.15, // 150ms
-            0.2, // 200ms
-            0.25, // 250ms
-            0.3, // 300ms
-            0.35, // 350ms
-            0.4, // 400ms
-            0.45, // 450ms
-            0.5, // 500ms
-            1.0, // 1s
-            10.0, // 10s
-        ]),
-        &["origin"]
-    ).unwrap();
-
-    pub static ref BLOCK_SIZE_HISTOGRAM: HistogramVec = HistogramVec::new(
-        HistogramOpts::new("cloudbreak_block_size", "Size of blocks in bytes")
-            .buckets(vec![
-                100_000.0,    // 100KB
-                500_000.0,    // 500KB
-                1_000_000.0,  // 1MB
-                5_000_000.0,  // 5MB
-                10_000_000.0, // 10MB
-                15_000_000.0, // 15MB
-                20_000_000.0, // 20MB
-                30_000_000.0, // 30MB
-            ]),
+pub static BLOCK_PROCESSING: LazyLock<HistogramVec> = LazyLock::new(|| {
+    HistogramVec::new(
+        HistogramOpts::new("cloudbreak_block_processing", "cloudbreak_block_processing").buckets(
+            vec![
+                0.01, // 10ms
+                0.05, // 50ms
+                0.1,  // 100ms
+                0.15, // 150ms
+                0.2,  // 200ms
+                0.25, // 250ms
+                0.3,  // 300ms
+                0.35, // 350ms
+                0.4,  // 400ms
+                0.45, // 450ms
+                0.5,  // 500ms
+                1.0,  // 1s
+                10.0, // 10s
+            ],
+        ),
         &["origin"],
     )
-    .expect("Failed to create block size histogram");
+    .unwrap()
+});
 
-    pub static ref CHUNK_SIZE_HISTOGRAM: HistogramVec = HistogramVec::new(
-        HistogramOpts::new("cloudbreak_chunk_size", "Size of chunks in bytes")
-            .buckets(vec![
-                50_000.0,     // 50KB
-                100_000.0,
-                200_000.0,
-                300_000.0,
-                400_000.0,
-                500_000.0,
-                600_000.0,
-                700_000.0,
-                800_000.0,
-                1_000_000.0,
-                2_000_000.0,  // 2MB
-            ]),
+pub static CHUNK_PROCESSING: LazyLock<HistogramVec> = LazyLock::new(|| {
+    HistogramVec::new(
+        HistogramOpts::new("cloudbreak_chunk_processing", "cloudbreak_chunk_processing").buckets(
+            vec![
+                0.01, // 10ms
+                0.05, // 50ms
+                0.1,  // 100ms
+                0.15, // 150ms
+                0.2,  // 200ms
+                0.25, // 250ms
+                0.3,  // 300ms
+                0.35, // 350ms
+                0.4,  // 400ms
+                0.45, // 450ms
+                0.5,  // 500ms
+                1.0,  // 1s
+                10.0, // 10s
+            ],
+        ),
         &["origin"],
     )
-    .expect("Failed to create block size histogram");
+    .unwrap()
+});
 
-    pub static ref FINALIZE_SLOT: HistogramVec = HistogramVec::new(
-        HistogramOpts::new(
-            "cloudbreak_finalize_slot",
-            "cloudbreak_finalize_slot"
-        ).buckets(vec![
-            0.005,
-            0.01, // 10ms
-            0.02,
-            0.025,
-            0.03,
-            0.04,
-            0.05,
-            0.075,
-            0.1, // 100ms
-            0.15,
-            0.2,
-            0.25,
-            0.35,
-            0.5,
-            1.0,
-            10.0,
-            60.0,
+pub static BLOCK_SIZE_HISTOGRAM: LazyLock<HistogramVec> = LazyLock::new(|| {
+    HistogramVec::new(
+        HistogramOpts::new("cloudbreak_block_size", "Size of blocks in bytes").buckets(vec![
+            100_000.0,    // 100KB
+            500_000.0,    // 500KB
+            1_000_000.0,  // 1MB
+            5_000_000.0,  // 5MB
+            10_000_000.0, // 10MB
+            15_000_000.0, // 15MB
+            20_000_000.0, // 20MB
+            30_000_000.0, // 30MB
         ]),
-        &["origin"]
-    ).unwrap();
+        &["origin"],
+    )
+    .expect("Failed to create block size histogram")
+});
 
-    pub static ref FINALIZE_SLOT_DELETED_ACCOUNTS: Histogram = Histogram::with_opts(
+pub static CHUNK_SIZE_HISTOGRAM: LazyLock<HistogramVec> = LazyLock::new(|| {
+    HistogramVec::new(
+        HistogramOpts::new("cloudbreak_chunk_size", "Size of chunks in bytes").buckets(vec![
+            50_000.0, // 50KB
+            100_000.0,
+            200_000.0,
+            300_000.0,
+            400_000.0,
+            500_000.0,
+            600_000.0,
+            700_000.0,
+            800_000.0,
+            1_000_000.0,
+            2_000_000.0, // 2MB
+        ]),
+        &["origin"],
+    )
+    .expect("Failed to create block size histogram")
+});
+
+pub static FINALIZE_SLOT: LazyLock<HistogramVec> = LazyLock::new(|| {
+    HistogramVec::new(
+        HistogramOpts::new("cloudbreak_finalize_slot", "cloudbreak_finalize_slot").buckets(vec![
+            0.005, 0.01, // 10ms
+            0.02, 0.025, 0.03, 0.04, 0.05, 0.075, 0.1, // 100ms
+            0.15, 0.2, 0.25, 0.35, 0.5, 1.0, 10.0, 60.0,
+        ]),
+        &["origin"],
+    )
+    .unwrap()
+});
+
+pub static FINALIZE_SLOT_DELETED_ACCOUNTS: LazyLock<Histogram> = LazyLock::new(|| {
+    Histogram::with_opts(
         HistogramOpts::new(
             "cloudbreak_finalize_slot_deleted_accounts",
-            "cloudbreak_finalize_slot_deleted_accounts"
-        ).buckets(vec![
-            1.0,
-            10.0,
-            100.0,
-            300.0,
-            400.0,
-            500.0,
-            600.0,
-            700.0,
-            1000.0,
-            2000.0,
-            5000.0,
-            10000.0,
+            "cloudbreak_finalize_slot_deleted_accounts",
+        )
+        .buckets(vec![
+            1.0, 10.0, 100.0, 300.0, 400.0, 500.0, 600.0, 700.0, 1000.0, 2000.0, 5000.0, 10000.0,
         ]),
-    ).unwrap();
+    )
+    .unwrap()
+});
 
-    pub static ref NEW_ACCOUNTS_IN_SLOT_HISTOGRAM: HistogramVec = HistogramVec::new(
-        HistogramOpts::new("cloudbreak_new_accounts_in_slot", "Number of brand new accounts in a slot")
-            .buckets(vec![
-                100.0,
-                200.0,
-                300.0,
-                400.0,
-                500.0,
-                600.0,
-                700.0,
-                800.0,
-                900.0,
-                1000.0,
-                1100.0,
-                1200.0,
-                1300.0,
-                1400.0,
-                1500.0,
-            ]),
+pub static NEW_ACCOUNTS_IN_SLOT_HISTOGRAM: LazyLock<HistogramVec> = LazyLock::new(|| {
+    HistogramVec::new(
+        HistogramOpts::new(
+            "cloudbreak_new_accounts_in_slot",
+            "Number of brand new accounts in a slot",
+        )
+        .buckets(vec![
+            100.0, 200.0, 300.0, 400.0, 500.0, 600.0, 700.0, 800.0, 900.0, 1000.0, 1100.0, 1200.0,
+            1300.0, 1400.0, 1500.0,
+        ]),
         &["origin"],
     )
-    .expect("Failed to create block size histogram");
+    .expect("Failed to create block size histogram")
+});
 
-    pub static ref GRPC_BUFFER_CHANNEL_SIZE_HISTOGRAM: HistogramVec = HistogramVec::new(
-        HistogramOpts::new("cloudbreak_grpc_buffer_channel_size", "Size of the GRPC buffer channel")
-            .buckets(vec![
-                1.0,
-                5.0,
-                10.0,
-                25.0,
-                50.0,
-                100.0,
-                200.0,
-                300.0,
-                400.0,
-                500.0,
-                600.0,
-                700.0,
-                800.0,
-                900.0,
-                1000.0,
-                1100.0,
-                10_000.0,
-            ]),
+pub static GRPC_BUFFER_CHANNEL_SIZE_HISTOGRAM: LazyLock<HistogramVec> = LazyLock::new(|| {
+    HistogramVec::new(
+        HistogramOpts::new(
+            "cloudbreak_grpc_buffer_channel_size",
+            "Size of the GRPC buffer channel",
+        )
+        .buckets(vec![
+            1.0, 5.0, 10.0, 25.0, 50.0, 100.0, 200.0, 300.0, 400.0, 500.0, 600.0, 700.0, 800.0,
+            900.0, 1000.0, 1100.0, 10_000.0,
+        ]),
         &["origin"],
     )
-    .expect("Failed to create block size histogram");
+    .expect("Failed to create block size histogram")
+});
 
-    pub static ref GRPC_GAP_ERRORS: Counter = Counter::new(
-        "cloudbreak_grpc_gap_errors", "Number of slot gaps on grpc reconnection"
+pub static GRPC_GAP_ERRORS: LazyLock<Counter> = LazyLock::new(|| {
+    Counter::new(
+        "cloudbreak_grpc_gap_errors",
+        "Number of slot gaps on grpc reconnection",
     )
-    .expect("Failed to create GRPC gap errors counter");
+    .expect("Failed to create GRPC gap errors counter")
+});
 
-    pub static ref DB_ERRORS: Counter = Counter::new(
-        "cloudbreak_db_errors", "Number of DB errors"
-    )
-    .expect("Failed to create DB errors counter");
+pub static DB_ERRORS: LazyLock<Counter> = LazyLock::new(|| {
+    Counter::new("cloudbreak_db_errors", "Number of DB errors")
+        .expect("Failed to create DB errors counter")
+});
 
-    pub static ref CLOSED_ACCOUNTS_PER_SLOT_HISTOGRAM: Histogram = Histogram::with_opts(
-        HistogramOpts::new("cloudbreak_closed_accounts_per_slot", "Number of closed accounts per slot")
-            .buckets(vec![
-                1.0,
-                5.0,
-                10.0,
-                25.0,
-                50.0,
-                100.0,
-                200.0,
-                300.0,
-                400.0,
-                500.0,
-                600.0,
-                700.0,
-                800.0,
-                900.0,
-                1000.0,
-                1100.0,
-                10_000.0,
-            ]),
+pub static CLOSED_ACCOUNTS_PER_SLOT_HISTOGRAM: LazyLock<Histogram> = LazyLock::new(|| {
+    Histogram::with_opts(
+        HistogramOpts::new(
+            "cloudbreak_closed_accounts_per_slot",
+            "Number of closed accounts per slot",
+        )
+        .buckets(vec![
+            1.0, 5.0, 10.0, 25.0, 50.0, 100.0, 200.0, 300.0, 400.0, 500.0, 600.0, 700.0, 800.0,
+            900.0, 1000.0, 1100.0, 10_000.0,
+        ]),
     )
-    .expect("Failed to create closed accounts per slot histogram");
+    .expect("Failed to create closed accounts per slot histogram")
+});
 
-    pub static ref INSERT_CLOSED_ACCOUNTS_PER_SLOT_HISTOGRAM: Histogram = Histogram::with_opts(
-        HistogramOpts::new("cloudbreak_insert_closed_accounts_per_slot_ms", "Latency of inserting closed accounts per slot in milliseconds")
-            .buckets(vec![
-                0.1,
-                1.0,
-                5.0,
-                10.0,
-                25.0,
-                50.0,
-                100.0,
-                200.0,
-                300.0,
-                400.0,
-                500.0,
-                600.0,
-                700.0,
-                800.0,
-                900.0,
-                1000.0,
-                10_000.0,
-            ]),
+pub static INSERT_CLOSED_ACCOUNTS_PER_SLOT_HISTOGRAM: LazyLock<Histogram> = LazyLock::new(|| {
+    Histogram::with_opts(
+        HistogramOpts::new(
+            "cloudbreak_insert_closed_accounts_per_slot_ms",
+            "Latency of inserting closed accounts per slot in milliseconds",
+        )
+        .buckets(vec![
+            0.1, 1.0, 5.0, 10.0, 25.0, 50.0, 100.0, 200.0, 300.0, 400.0, 500.0, 600.0, 700.0,
+            800.0, 900.0, 1000.0, 10_000.0,
+        ]),
     )
-    .expect("Failed to create insert closed accounts per slot histogram");
+    .expect("Failed to create insert closed accounts per slot histogram")
+});
 
-    pub static ref FINALIZE_SLOT_HANDLER_QUEUE_SIZE: IntGauge = IntGauge::new(
-        "cloudbreak_finalize_slot_handler_queue_size", "Size of the finalize slot handler queue"
+pub static FINALIZE_SLOT_HANDLER_QUEUE_SIZE: LazyLock<IntGauge> = LazyLock::new(|| {
+    IntGauge::new(
+        "cloudbreak_finalize_slot_handler_queue_size",
+        "Size of the finalize slot handler queue",
     )
-    .expect("Failed to create finalize slot handler queue size gauge");
+    .expect("Failed to create finalize slot handler queue size gauge")
+});
 
-    pub static ref CLEANUP_LAG_SLOTS: IntGauge = IntGauge::new(
-        "cloudbreak_cleanup_lag_slots", "Finalized slots since the oldest unprocessed cleanup enqueue"
+pub static CLEANUP_LAG_SLOTS: LazyLock<IntGauge> = LazyLock::new(|| {
+    IntGauge::new(
+        "cloudbreak_cleanup_lag_slots",
+        "Finalized slots since the oldest unprocessed cleanup enqueue",
     )
-    .expect("Failed to create cleanup lag slots gauge");
-}
+    .expect("Failed to create cleanup lag slots gauge")
+});
 
 pub fn record_block_processing(elapsed: f64, origin: &str) {
     BLOCK_PROCESSING
@@ -366,14 +319,12 @@ pub fn register_collectors() {
         register!(GRPC_TOTAL_UPDATES_RECEIVED);
         register!(GRPC_BUFFER_CHANNEL_SIZE_SENDER);
         register!(FINALIZE_SLOT_DELETED_ACCOUNTS);
-        register!(LARGEST_ACCOUNTS_DB_ERRORS);
         register!(MINT_CACHE_ENTRIES);
         register!(MINT_CACHE_CHANGES_PER_BLOCK);
         register!(MINT_CACHE_BLOCK_MICROSECONDS);
         register!(MINT_CACHE_STARTUP_SECONDS);
         register!(MINT_CACHE_UNCHANGED_WRITES_TOTAL);
         register!(MINT_CACHE_DB_WRITE_ERRORS_TOTAL);
-        register!(LARGEST_ACCOUNTS_STALE_MINTS);
         register!(CLEANUP_LAG_SLOTS);
         register!(SUPPLY_CACHE_ENTRIES);
         register!(SUPPLY_CACHE_HITS_TOTAL);

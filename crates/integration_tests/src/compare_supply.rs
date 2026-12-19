@@ -116,10 +116,11 @@ pub async fn run(args: &Args) -> Result<()> {
 
     // Independent read path: sum the non-circulating balances via
     // getMultipleAccounts and compare to nonCirculating.
-    let (summed, summed_slot, missing) =
-        sum_balances(&client, args, &supply.accounts).await?;
+    let (summed, summed_slot, missing) = sum_balances(&client, args, &supply.accounts).await?;
     if missing > 0 {
-        failures.push(format!("{missing} non-circulating accounts not found by getMultipleAccounts"));
+        failures.push(format!(
+            "{missing} non-circulating accounts not found by getMultipleAccounts"
+        ));
     }
     if summed == supply.non_circulating {
         println!("oracle: getMultipleAccounts sum matches nonCirculating exactly");
@@ -141,7 +142,8 @@ pub async fn run(args: &Args) -> Result<()> {
 
     // Optional upstream: compare total at the same slot only.
     if let Some(upstream) = &args.upstream {
-        let up = get_supply_from(&client, upstream, "upstream", &args.commitment, false, args).await?;
+        let up =
+            get_supply_from(&client, upstream, "upstream", &args.commitment, false, args).await?;
         if up.slot == supply.slot && up.total != supply.total {
             failures.push(format!(
                 "same-slot total mismatch: cloudbreak {} vs upstream {}",
@@ -167,7 +169,15 @@ pub async fn run(args: &Args) -> Result<()> {
 }
 
 async fn get_supply(client: &reqwest::Client, args: &Args, exclude_list: bool) -> Result<Supply> {
-    get_supply_from(client, &args.rpc, &args.rpc_name, &args.commitment, exclude_list, args).await
+    get_supply_from(
+        client,
+        &args.rpc,
+        &args.rpc_name,
+        &args.commitment,
+        exclude_list,
+        args,
+    )
+    .await
 }
 
 async fn get_supply_from(

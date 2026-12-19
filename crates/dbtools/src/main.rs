@@ -3,6 +3,9 @@
  * Copyright 2025-2026 Triton One Limited. All rights reserved.
  */
 
+// CLI binary: prints its results to stdout and stderr.
+#![allow(clippy::print_stdout, clippy::print_stderr)]
+
 use clap::{Parser, Subcommand};
 use serde::Deserialize;
 use std::fs;
