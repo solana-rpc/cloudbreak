@@ -25,16 +25,16 @@ jobs:
       matrix:
         language: [rust, actions]
     steps:
-      - uses: step-security/harden-runner@v2.23.0
+      - uses: step-security/harden-runner@v2.24.0
         with:
           egress-policy: audit
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-      - uses: github/codeql-action/init@v4.39.5
+      - uses: github/codeql-action/init@v4.39.6
         with:
           languages: ${{ matrix.language }}
           build-mode: none
-      - uses: github/codeql-action/analyze@v4.39.5
+      - uses: github/codeql-action/analyze@v4.39.6
         with:
           category: /language:${{ matrix.language }}
