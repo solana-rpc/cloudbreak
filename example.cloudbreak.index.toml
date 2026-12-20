@@ -12,7 +12,7 @@ cleanup-delay-slots = 1
 cleanup-batch-size = 500
 
 # Maintains the running total-supply figure served by getSupply from a bounded
-# hot-accounts cache. Requires an empty [programs] filter,
+# hot-accounts cache. Requires empty [programs] include and exclude (omit-data is allowed),
 # accounts-owner-map-enabled = false, owner partitioning off, and [snapshot].
 # Runs on a dedicated supply-only instance. Set it together with the API
 # [supply] section.
@@ -79,6 +79,8 @@ port = 8875
 
 [programs]
 include = ["Stake11111111111111111111111111111111111111"]
+# Programs stored with lamports and owner but no data, so getSupply counts them; needs an empty include.
+# omit-data = []
 
 # getTokenLargestAccounts and getLargestAccounts read their own indexes. Each section creates
 # its indexes on `accounts` at startup and on `snapshot_accounts` at the snapshot load, so turn
@@ -86,7 +88,7 @@ include = ["Stake11111111111111111111111111111111111111"]
 # (token_mint, amount) on token accounts; needs both token programs indexed.
 # [token-largest-accounts]
 # enabled = true
-# lamports on all accounts; needs [programs] unfiltered and [supply].
+# lamports on all accounts; needs empty [programs] include and exclude, and [supply].
 # [largest-accounts]
 # enabled = true
 

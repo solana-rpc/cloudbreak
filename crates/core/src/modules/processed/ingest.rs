@@ -145,7 +145,7 @@ pub(crate) mod tests {
         let excluded = Pubkey::new_unique();
         let filter = AccountSelectorConfig {
             include: vec![PubkeyDef(included)],
-            exclude: vec![],
+            ..Default::default()
         };
         let live_key = Pubkey::new_unique();
         let closed_key = Pubkey::new_unique();

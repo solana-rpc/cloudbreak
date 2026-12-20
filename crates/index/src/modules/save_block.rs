@@ -104,7 +104,7 @@ pub async fn save_block(
 
     // Create the chunks for updating the "accounts" table
     let system_program_id = [0u8; 32].to_vec();
-    for account in block.accounts {
+    for mut account in block.accounts {
         let pubkey = Pubkey::try_from(account.pubkey.as_slice()).unwrap();
 
         // If the account is being closed we still add it to the hashmap for cleanup
@@ -151,6 +151,9 @@ pub async fn save_block(
         }
 
         accounts_owner_map.upsert_account(&account.pubkey, &account.owner, slot);
+        if config.programs.omits_data(&account.owner) {
+            account.data = Vec::new();
+        }
 
         block_bytes_data += account.data.len();
         current_chunk_bytes += account.data.len();
