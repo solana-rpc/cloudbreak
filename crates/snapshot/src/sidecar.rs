@@ -460,7 +460,10 @@ pub fn unpack_compressed_snapshot<P: Into<PathBuf>>(
     // storage's length from the file itself.
     let AccountsDbFields(_, _, accountsdb_fields_slot, ..) = accounts_db_fields;
 
-    assert_eq!(slot, accountsdb_fields_slot);
+    // Agave 5.0 writes this field as 0 (unused_slot); bank_fields.slot is still checked below.
+    if accountsdb_fields_slot != 0 {
+        assert_eq!(slot, accountsdb_fields_slot);
+    }
     assert_eq!(slot, bank_fields.slot);
 
     // Deserializing the accounts directory files
