@@ -320,6 +320,28 @@ impl NonCirculatingTracker {
         }
     }
 
+    /// Drops each entry still at a superseded `(pubkey, slot)` version. An entry at
+    /// another slot holds a newer seed or a live write and stays. Returns the count.
+    pub(super) fn drop_stale_seeds(&self, superseded: &[(Pubkey, u64)]) -> usize {
+        let Some(shared) = self.0.as_deref() else {
+            return 0;
+        };
+        let state = &mut *shared.state();
+        if state.status != Status::Bootstrapping {
+            return 0;
+        }
+        let mut dropped = 0;
+        for (pubkey, slot) in superseded {
+            if let Entry::Occupied(occupied) = state.accounts.entry(*pubkey)
+                && occupied.get().slot == *slot
+            {
+                occupied.remove();
+                dropped += 1;
+            }
+        }
+        dropped
+    }
+
     /// Evaluates every seeded entry against the clock, builds the expiry sets
     /// and the running sum, purges tombstones, and flips Live. Returns false
     /// when there is nothing to flip or no clock arrived.
@@ -696,6 +718,46 @@ mod tests {
         assert!(!block.handled.contains(&pk(1)));
         assert!(!t.is_non_circulating(&pk(1)));
         assert_eq!(t.total(), Some(0));
+    }
+
+    #[test]
+    fn only_a_seed_at_a_superseded_version_is_dropped() {
+        let t = NonCirculatingTracker::new();
+        t.seed_account(
+            &CLOCK_SYSVAR_ID,
+            &Pubkey::default(),
+            1,
+            &bincode::serialize(&clock(10, 5, 1000)).unwrap(),
+            10,
+        );
+        // Locked stake versions in older storages. The snapshot closes pk(1) at
+        // slot 8, which the seed skips, and has a newer stake version of pk(2).
+        for (pubkey, slot) in [(pk(1), 5), (pk(2), 6), (pk(2), 9), (pk(3), 6)] {
+            t.seed_account(
+                &pubkey,
+                &STAKE_PROGRAM_ID,
+                500,
+                &stake_data(pk(99), 9, 0),
+                slot,
+            );
+        }
+        t.seed_account(&pk(1), &Pubkey::default(), 0, &[], 8);
+        // A live block rewrites pk(3) before the check reads its old version.
+        t.apply_block(12, false, &[stake_account(pk(3), 700, 9, 0)]);
+        let superseded = [(pk(1), 5), (pk(2), 6), (pk(3), 6)];
+        assert_eq!(t.drop_stale_seeds(&superseded), 1);
+        assert!(t.finish_bootstrap());
+        assert!(!t.is_non_circulating(&pk(1)));
+        assert!(t.entry(&pk(1)).is_none());
+        assert!(t.is_non_circulating(&pk(2)));
+        assert!(t.is_non_circulating(&pk(3)));
+        assert_eq!(t.total(), Some(1_200));
+        // A later write to the dropped pubkey is new to the map: the supply tracker counts it.
+        let block = t.apply_block(13, false, &[stake_account(pk(1), 300, 0, 0)]);
+        assert!(!block.handled.contains(&pk(1)));
+        assert_eq!(block.delta, 0);
+        // Nothing is dropped once Live.
+        assert_eq!(t.drop_stale_seeds(&[(pk(2), 12)]), 0);
     }
 
     #[test]
