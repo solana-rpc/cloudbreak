@@ -177,7 +177,9 @@ impl IndexIdentity {
             .filter
             .offsets_lengths
             .iter()
-            .map(|(offset, length)| format!("substring(data, {}, {})", offset + 1, length))
+            .map(|(offset, length)| {
+                format!("substring(data, {}, {})", offset.saturating_add(1), length)
+            })
             .collect();
         columns.push("slot".to_string());
 

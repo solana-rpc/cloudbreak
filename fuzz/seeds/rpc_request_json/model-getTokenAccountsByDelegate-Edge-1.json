@@ -1,0 +1,1 @@
+{"id":1,"jsonrpc":"2.0","method":"getTokenAccountsByDelegate","params":["aa360849d8ae76268af8c84b6d97757e61bda39c3b9acfd9983236eda441c2c5",{"programId":"TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"},{"commitment":"finalized","dataSlice":{"length":0,"offset":0},"encoding":"jsonParsed"},{"extra":true}]}

@@ -20,7 +20,7 @@ invariants (count, descending order, distinct valid addresses) and confirm every
 lamport balance matches getBalance for that address (an independent read path).")]
 pub struct Args {
     /// Cloudbreak RPC endpoint URL
-    #[arg(long, default_value = "http://10.43.10.2:26722")]
+    #[arg(long)]
     pub rpc: String,
 
     #[arg(long, default_value = "cloudbreak")]

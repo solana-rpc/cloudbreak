@@ -9,3 +9,9 @@ __pycache__/
 
 # Integration-test report output
 /integration_test_report/
+
+# Fuzzing output (see fuzz/README.md)
+/fuzz/target/
+/fuzz/corpus/
+/fuzz/artifacts/
+/fuzz/coverage/

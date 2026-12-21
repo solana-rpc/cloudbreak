@@ -22,7 +22,7 @@ balances of the non-circulating accounts equal nonCirculating. A same-slot misma
 cross-slot drift is benign and reported with the slot gap.")]
 pub struct Args {
     /// Cloudbreak RPC endpoint URL
-    #[arg(long, default_value = "http://10.43.10.2:26722")]
+    #[arg(long)]
     pub rpc: String,
 
     #[arg(long, default_value = "cloudbreak")]

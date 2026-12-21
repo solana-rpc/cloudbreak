@@ -1,0 +1,1 @@
+{"id":1,"jsonrpc":"2.0","method":"getProgramAccounts","params":["",{"commitment":null,"dataSlice":null,"encoding":"base64","filters":5}]}

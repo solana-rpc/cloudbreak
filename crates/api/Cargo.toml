@@ -54,6 +54,7 @@ tracing = { workspace = true }
 tracing-opentelemetry = { workspace = true }
 tracing-subscriber = { workspace = true }
 urlencoding = { workspace = true }
+wincode = { workspace = true }
 yellowstone-grpc-proto = { workspace = true }
 
 agave-feature-set = { workspace = true }

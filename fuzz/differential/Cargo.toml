@@ -1,0 +1,15 @@
+[package]
+name = "cloudbreak-differential"
+version = "0.0.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+publish = false
+
+[dependencies]
+arbitrary = "1.4.1"
+clap = { version = "4.5.34", features = ["derive"] }
+cloudbreak-fuzz = { path = ".." }
+rand = "0.8"
+reqwest = { version = "0.12", default-features = false, features = ["json"] }
+serde_json = "1.0.143"
+tokio = { version = "1.44.1", features = ["macros", "rt-multi-thread", "sync", "time"] }
