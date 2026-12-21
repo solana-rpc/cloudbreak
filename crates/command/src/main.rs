@@ -13,7 +13,7 @@ use cloudbreak_core::{
     modules::{
         account_owner_map::AccountOwnerMap, largest_accounts::LargestAccounts,
         mint_cache::MintCache, non_circulating::NonCirculatingTracker, supply::SupplyTracker,
-        token_largest_accounts::TokenLargestAccounts,
+        token_accounts::TokenAccounts, token_largest_accounts::TokenLargestAccounts,
     },
 };
 use cloudbreak_index::indexer::run as run_index;
@@ -76,6 +76,7 @@ async fn main() -> Result<()> {
                 MintCache::default(),
                 TokenLargestAccounts::default(),
                 LargestAccounts::default(),
+                TokenAccounts::default(),
             )
             .await
         }

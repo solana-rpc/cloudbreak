@@ -434,6 +434,9 @@ pub struct IndexConfig {
     /// Creates the `token_mint_amount` indexes that getTokenLargestAccounts reads.
     #[serde(rename = "token-largest-accounts", default)]
     pub token_largest_accounts: Option<TokenLargestAccountsConfig>,
+    /// Creates the `token_mint_pubkey` indexes that getTokenAccounts reads for a mint.
+    #[serde(rename = "token-accounts", default)]
+    pub token_accounts: Option<TokenAccountsConfig>,
     /// Finalized slots between cleanup drains. 1 drains every slot.
     #[serde(
         rename = "cleanup-interval-slots",
@@ -537,6 +540,35 @@ impl TokenLargestAccountsConfig {
         anyhow::ensure!(
             config.programs.supports_token_largest_accounts(),
             "token-largest-accounts requires both token programs in the [programs] filter"
+        );
+        Ok(())
+    }
+}
+
+/// `[token-accounts]` (`getTokenAccounts`). Off unless it is present with `enabled = true`. The
+/// indexer creates the `token_mint_pubkey` indexes; the API serves the method.
+#[derive(Deserialize, Debug, Clone, Default)]
+#[serde(deny_unknown_fields)]
+pub struct TokenAccountsConfig {
+    #[serde(default)]
+    pub enabled: bool,
+}
+
+impl TokenAccountsConfig {
+    /// On the API, the indexer must index both token programs, or a page misses accounts.
+    pub fn check_required_api_modules(&self, indexer_filter: &AccountSelectorConfig) -> Result<()> {
+        anyhow::ensure!(
+            !self.enabled || indexer_filter.supports_token_largest_accounts(),
+            "token-accounts requires the indexer to index both token programs"
+        );
+        Ok(())
+    }
+
+    /// On the indexer, the index holds the token accounts of both token programs.
+    pub fn check_required_indexer_modules(&self, config: &IndexConfig) -> Result<()> {
+        anyhow::ensure!(
+            !self.enabled || config.programs.supports_token_largest_accounts(),
+            "token-accounts requires both token programs in the [programs] filter"
         );
         Ok(())
     }
@@ -855,6 +887,10 @@ pub struct ApiConfig {
     /// `enabled = true`. Enable it only with the indexer's `[token-largest-accounts]`.
     #[serde(rename = "token-largest-accounts", default)]
     pub token_largest_accounts: Option<TokenLargestAccountsConfig>,
+    /// The API serves `getTokenAccounts` when this section is present with `enabled = true`.
+    /// Enable it only with the indexer's `[token-accounts]`.
+    #[serde(rename = "token-accounts", default)]
+    pub token_accounts: Option<TokenAccountsConfig>,
     /// The API gRPC feed: blocks with accounts at processed commitment. Required by
     /// `[processed-accounts]` and `[mint-cache]`.
     #[serde(default)]
@@ -2395,7 +2431,11 @@ url = "postgres://localhost/cloudbreak"
 
     #[test]
     fn largest_accounts_sections_take_only_enabled() {
-        for section in ["token-largest-accounts", "largest-accounts"] {
+        for section in [
+            "token-largest-accounts",
+            "largest-accounts",
+            "token-accounts",
+        ] {
             let toml = format!(
                 "{}\n[{section}]\nenabled = true\ntracked-mints = []\n",
                 include_str!("../../../example.cloudbreak.index.toml")

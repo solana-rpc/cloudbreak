@@ -8,7 +8,7 @@ use cloudbreak_core::{
     modules::{
         account_owner_map::AccountOwnerMap, largest_accounts::LargestAccounts,
         mint_cache::MintCache, non_circulating::NonCirculatingTracker, supply::SupplyTracker,
-        token_largest_accounts::TokenLargestAccounts,
+        token_accounts::TokenAccounts, token_largest_accounts::TokenLargestAccounts,
     },
 };
 use std::sync::{Arc, Mutex};
@@ -46,6 +46,7 @@ pub async fn process_snapshot_if_needed(
     mint_cache: MintCache,
     token_largest_accounts: TokenLargestAccounts,
     largest_accounts: LargestAccounts,
+    token_accounts: TokenAccounts,
 ) {
     let snapshot_config = match config.snapshot {
         Some(snapshot_config) => snapshot_config,
@@ -98,6 +99,7 @@ pub async fn process_snapshot_if_needed(
             mint_cache,
             token_largest_accounts,
             largest_accounts,
+            token_accounts,
         )
         .await;
 
