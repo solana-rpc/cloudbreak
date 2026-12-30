@@ -19,6 +19,7 @@ use cloudbreak_core::{
 use sea_orm::DatabaseConnection;
 use solana_accounts_db::accounts_file::AccountsFile;
 use std::{
+    collections::HashSet,
     ops::ControlFlow,
     path::PathBuf,
     sync::{Arc, Mutex},
@@ -515,6 +516,7 @@ pub async fn process_downloaded_snapshot_with_gap_filling(
     base_dir: PathBuf,
     config: SnapshotConfig,
     gaps_list: Vec<u64>,
+    open_pubkeys: Vec<Vec<u8>>,
     block_sender: Sender<SubscribeUpdateBlock>,
 ) -> Result<()> {
     let start_time = Instant::now();
@@ -524,6 +526,26 @@ pub async fn process_downloaded_snapshot_with_gap_filling(
         account_files: solana_snapshot,
         ..
     } = sidecar::unpack_compressed_snapshot(path, &base_dir, snapshot_slot)?;
+
+    // An open account absent from every storage was created and closed between two cache flushes.
+    let mut missing: HashSet<Vec<u8>> = open_pubkeys.into_iter().collect();
+    for file in &solana_snapshot {
+        AccountsFile::open_append_vec(FileInfo::new_from_path(file.path.clone())?)?
+            .scan_accounts_without_data(|_, account| {
+                missing.remove(account.pubkey.as_ref());
+                ControlFlow::Continue(())
+            })?;
+    }
+    let close_slot = *gaps_list.iter().max().expect("gaps_list is not empty");
+    let mut closes: Vec<SubscribeUpdateAccountInfo> = missing
+        .into_iter()
+        .map(|pubkey| SubscribeUpdateAccountInfo {
+            pubkey,
+            owner: vec![0; 32],
+            ..Default::default()
+        })
+        .collect();
+    tracing::info!(target: "self_healing", "Gap fill closes {} account(s) missing from the snapshot at slot {}", closes.len(), close_slot);
     let mut account_file_workers: JoinSet<Result<()>> = JoinSet::new();
     let accounts_file_concurency = config.accounts_file_concurency.unwrap_or(32);
     let programs_include = config
@@ -580,10 +602,13 @@ pub async fn process_downloaded_snapshot_with_gap_filling(
         }
 
         let block_sender = block_sender.clone();
+        let mut accounts_for_slot = if account_file_slot == close_slot {
+            std::mem::take(&mut closes)
+        } else {
+            Vec::new()
+        };
         account_file_workers.spawn(async move {
             let accounts = AccountsFile::open_append_vec(FileInfo::new_from_path(path)?)?;
-
-            let mut accounts_for_slot = Vec::new();
 
             // Collect all account offsets first
             let mut offsets = Vec::new();
@@ -622,26 +647,8 @@ pub async fn process_downloaded_snapshot_with_gap_filling(
                 })?;
             }
 
-            let accounts_for_slot_len = accounts_for_slot.len();
-
             block_sender
-                .send(SubscribeUpdateBlock {
-                    slot: account_file_slot,
-                    accounts: accounts_for_slot,
-                    block_height: None,
-                    block_time: None,
-                    blockhash: String::new(),
-                    rewards: None,
-                    parent_slot: 0,
-                    parent_blockhash: String::new(),
-                    executed_transaction_count: 0,
-                    transactions: Vec::new(),
-                    updated_account_count: accounts_for_slot_len as u64,
-                    entries_count: 0,
-                    entries: Vec::new(),
-                    // Repaired blocks have no bank, and nothing reads `bank_id`.
-                    bank_id: 0,
-                })
+                .send(repaired_block(account_file_slot, accounts_for_slot))
                 .await?;
 
             Ok(())
@@ -658,9 +665,24 @@ pub async fn process_downloaded_snapshot_with_gap_filling(
     while let Some(res) = account_file_workers.join_next().await {
         res??;
     }
+    if !closes.is_empty() {
+        block_sender
+            .send(repaired_block(close_slot, closes))
+            .await?;
+    }
 
     let elapsed = start_time.elapsed().as_secs_f64();
     tracing::info!(target: "total_snapshot_accounts", "Snapshot processed! - Accounts count: {} in {} seconds", accounts_count.lock().unwrap(), elapsed);
 
     Ok(())
+}
+
+fn repaired_block(slot: u64, accounts: Vec<SubscribeUpdateAccountInfo>) -> SubscribeUpdateBlock {
+    SubscribeUpdateBlock {
+        slot,
+        updated_account_count: accounts.len() as u64,
+        accounts,
+        // Repaired blocks have no bank, and nothing reads `bank_id`.
+        ..Default::default()
+    }
 }

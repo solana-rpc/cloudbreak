@@ -7,7 +7,7 @@ use cloudbreak_core::{
     IndexConfig, SnapshotConfig, SnapshotConfigOnIndexer, modules::supply::SupplyTracker,
 };
 use cloudbreak_snapshot::sidecar::{SnapshotPair, SnapshotType};
-use sea_orm::DatabaseConnection;
+use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
 use std::{
     collections::{BTreeSet, HashSet},
     path::PathBuf,
@@ -398,11 +398,26 @@ impl SelfHealingState {
                     continue;
                 }
 
+                // Open accounts last written after the base: the incremental lacks those closed in the gap.
+                let Ok(rows) = db.query_all(Statement::from_sql_and_values(DatabaseBackend::Postgres,
+                    "SELECT DISTINCT a.pubkey FROM accounts a WHERE a.slot > $1 AND a.slot < $2 AND a.lamports > 0 \
+                     AND NOT EXISTS (SELECT 1 FROM accounts b WHERE b.pubkey = a.pubkey AND b.slot > a.slot)",
+                    [(base_slot as i64).into(), (*covered_gaps_list.last().unwrap() as i64).into()],
+                )).await else {
+                    tracing::warn!("Failed to read open accounts for gap filling, waiting for next iteration");
+                    continue;
+                };
+                let open_pubkeys = rows
+                    .iter()
+                    .filter_map(|row| row.try_get("", "pubkey").ok())
+                    .collect();
+
                 self.filling.store(true, Ordering::SeqCst);
                 let (handle, mut rx) = match download_and_process_snapshot_for_gap_filling(
                     snapshot_pair,
                     snapshot_config,
                     covered_gaps_list.clone(),
+                    open_pubkeys,
                 ) {
                     Ok((handle, rx)) => (handle, rx),
                     Err(e) => {
@@ -584,6 +599,7 @@ fn download_and_process_snapshot_for_gap_filling(
     snapshot_pair: SnapshotPair,
     config: SnapshotConfig,
     gaps_list: Vec<u64>,
+    open_pubkeys: Vec<Vec<u8>>,
 ) -> Result<
     (
         JoinHandle<Result<(), anyhow::Error>>,
@@ -618,6 +634,7 @@ fn download_and_process_snapshot_for_gap_filling(
             base_dir,
             config,
             gaps_list,
+            open_pubkeys,
             tx,
         )
         .await?;
